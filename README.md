@@ -1,19 +1,18 @@
-# Explorer — Unity Mobile FPS Open World Project
+# Explorer — Open World 3D City FPS (Android)
 
-- **App Name:** `Explorer`
-- **Package Name:** `com.explorer.xnxxmnxx.bd`
-- **App Icon:** `Assets/Icons/ExplorerLogo.png` (ক্লাসিক কম্পাস + সিটি স্কাইলাইন লোগো)
-- **World Map:** `Assets/Models/big_city_unity_map.glb` (320×320m, Y-up, 1m স্কেল)
+Native Android rewrite of **Explorer**, built with **Kotlin**, **Jetpack Compose (Material 3)**, and a lightweight **OpenGL ES** real-time 3D renderer bundling the original `big_city_unity_map.glb` (320×320m city world with embedded textures and materials).
 
-## ১. GitHub Actions থেকে সরাসরি APK বিল্ড করার নিয়ম
-1. এই ফোল্ডারের সব ফাইল (`.github/workflows/build-android.yml` সহ) আপনার নতুন GitHub Repository-তে পুশ করুন।
-2. GitHub Repository-এর **Settings → Secrets and variables → Actions → New repository secret** এ গিয়ে নিচের ৩টি Secret যোগ করুন (Unity Personal ফ্রি লাইসেন্স দিয়েই হবে):
-   - `UNITY_LICENSE` — আপনার Unity `.ulf` লাইসেন্স ফাইলের সম্পূর্ণ কনটেন্ট
-   - `UNITY_EMAIL` — Unity অ্যাকাউন্টের ইমেইল
-   - `UNITY_PASSWORD` — Unity অ্যাকাউন্টের পাসওয়ার্ড
-3. এরপর GitHub-এর **Actions** ট্যাবে গিয়ে **Build Explorer Android APK** রান করুন (অথবা `main` ব্রাঞ্চে যেকোনো পুশ করলেই স্বয়ংক্রিয়ভাবে চলবে)।
-4. বিল্ড শেষ হলে **Artifacts → Explorer-Android-APK** থেকে সরাসরি `Explorer.apk` ডাউনলোড করে মোবাইলে ইনস্টল করুন!
+## Features
+- **3D City World (`big_city_unity_map.glb`)**: Renders all 10 city mesh groups and 10 embedded PNG textures directly from app assets with hemisphere ambient lighting, directional sun specular reflections, distance fog, animated water ripples, and glowing emissive streetlights/beacons/neon.
+- **5 City Districts**: Downtown District, Central Park, Grand River Bridge, Civic Hall Plaza, and Harbor Warehouse with animated arrival banners.
+- **Mobile FPS Controls**: Multi-touch virtual joystick (left), touch look pad (right), Jump, Hold-to-Sprint (`RUN` with stamina bar), Crouch toggle (`LOW`/`UP`), coyote time, head bob, and smooth wall/floor collision built from the city mesh geometry. Hardware keyboard (`WASD`, `Space`, `Shift`, `C`, `T`) is also supported.
+- **Live AI Traffic**: 18 moving cars across all road axes and river bridges with headlights, taillights, and player bump collision.
+- **Day / Sunset / Night Cycle**: One-tap atmosphere cycling with dynamic sky dome gradient, glowing sun/moon disc, night starfield, and optional auto-cycle toggle.
+- **City Orb Collection**: 6 glowing rotating orbs with compass halos, nearest-orb distance readout, victory celebration, and reset option.
+- **Live Rotating Minimap**: Top-down city map generated from the real building footprints, roads, park, fountain, river, moving cars, and remaining orbs.
+- **Procedural Audio**: Real-time synthesized footsteps, jumps, orb pickups, and completion fanfare via `AudioTrack` (toggleable in Pause Menu).
+- **Pause & Settings Menu**: Resume, respawn at Central Park, reset orbs, atmosphere selector, look sensitivity slider, auto day/night toggle, and audio toggle.
 
-## ২. লোকালি Unity Editor-এ চালানোর নিয়ম
-1. Unity Hub থেকে `CityOpenWorld_Unity` ফোল্ডারটি খুলুন (`Unity 2022.3 LTS` বা নতুন ভার্সন)।
-2. **`Tools → City Open World → Build Playable Scene`** ক্লিক করলেই `Explorer` নাম, প্যাকেজ আইডি `com.explorer.xnxxmnxx.bd`, লোগো, কলাইডার, মোবাইল HUD, ট্রাফিক, মিনিম্যাপ ও কালেক্টিবলস সহ পুরো সিন তৈরি হয়ে যাবে।
+## Build
+- Kotlin + Jetpack Compose + Material 3 + OpenGL ES
+- Open in Android Studio or build with `./gradlew assembleDebug`

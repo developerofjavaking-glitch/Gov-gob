@@ -1,0 +1,6 @@
+{
+  "name": "Explorer",
+  "description": "First-person 3D open world city exploration game with dynamic traffic, day/night cycle, minimap, and landmark orb collection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

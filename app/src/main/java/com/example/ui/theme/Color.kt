@@ -1,0 +1,25 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+val ExplorerNavyDeep = Color(0xFF0A1420)
+val ExplorerNavy = Color(0xFF132436)
+val ExplorerNavyGlass = Color(0xB80E1B2A)
+val ExplorerNavyStroke = Color(0x406495C4)
+
+val ExplorerGold = Color(0xFFE5B84B)
+val ExplorerGoldBright = Color(0xFFFFD86B)
+val ExplorerCyan = Color(0xFF38BDF8)
+val ExplorerCyanDim = Color(0x9938BDF8)
+val ExplorerAmber = Color(0xFFF59E0B)
+val ExplorerSlate = Color(0xFF64748B)
+val ExplorerEmerald = Color(0xFF10B981)
+val ExplorerCoral = Color(0xFFEF4444)
+
+val HudTextPrimary = Color(0xFFF8FAFC)
+val HudTextSecondary = Color(0xFFCBD5E1)
+val HudTextMuted = Color(0xFF94A3B8)
+
+val DayAccent = Color(0xFF38BDF8)
+val SunsetAccent = Color(0xFFFB923C)
+val NightAccent = Color(0xFF93C5FD)

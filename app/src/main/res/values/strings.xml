@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">Explorer</string>
+    <string name="loading_city">Loading City World…</string>
+    <string name="load_error">Failed to load city map</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_jump">JUMP</string>
+    <string name="action_run">RUN</string>
+    <string name="action_crouch">LOW</string>
+    <string name="action_stand">UP</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_respawn">Respawn at Park</string>
+    <string name="action_reset_orbs">Reset City Orbs</string>
+    <string name="pause_title">Paused</string>
+    <string name="complete_title">All Orbs Collected!</string>
+    <string name="complete_subtitle">You explored every landmark across Explorer City.</string>
+    <string name="action_keep_exploring">Keep Exploring</string>
+    <string name="action_play_again">Play Again</string>
+    <string name="label_sensitivity">Look Sensitivity</string>
+    <string name="label_auto_cycle">Auto Day / Night Cycle</string>
+    <string name="label_audio">Procedural Sound Effects</string>
+    <string name="label_atmosphere">Atmosphere</string>
+    <string name="atmosphere_day">Day</string>
+    <string name="atmosphere_sunset">Sunset</string>
+    <string name="atmosphere_night">Night</string>
+    <string name="cd_cycle_time">Cycle time of day</string>
+    <string name="cd_pause">Pause game</string>
+    <string name="cd_minimap">City minimap</string>
+    <string name="cd_jump">Jump</string>
+    <string name="cd_sprint">Hold to sprint</string>
+    <string name="cd_crouch">Toggle crouch</string>
+    <string name="cd_logo">Explorer emblem</string>
+    <string name="cd_orb">City orb counter</string>
+    <string name="hint_controls">Drag left pad to move · Drag right side to look</string>
+</resources>

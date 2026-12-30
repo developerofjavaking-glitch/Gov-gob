@@ -1,0 +1,316 @@
+package com.example.engine
+
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+data class FloorTri(
+    val x0: Float, val y0: Float, val z0: Float,
+    val x1: Float, val y1: Float, val z1: Float,
+    val x2: Float, val y2: Float, val z2: Float,
+    val minX: Float, val maxX: Float,
+    val minZ: Float, val maxZ: Float,
+    val maxY: Float
+)
+
+data class WallSeg(
+    val x0: Float, val z0: Float,
+    val x1: Float, val z1: Float,
+    val minY: Float, val maxY: Float
+)
+
+data class MinimapRect(
+    val minX: Float,
+    val minZ: Float,
+    val maxX: Float,
+    val maxZ: Float,
+    val category: MinimapCategory
+)
+
+enum class MinimapCategory {
+    WATER, PARK, ROAD, BUILDING, CIVIC, HARBOR
+}
+
+/**
+ * Spatial-grid collision & ground solver built directly from the loaded GLB meshes.
+ * Matches CityMapInitializer.cs SolidGroups exactly.
+ */
+class WorldCollision(scene: GlbCityScene) {
+    private val cellSize = 10f
+    private val gridMin = -170f
+    private val gridCount = 34 // covers -170..170
+
+    private val floorGrid = Array(gridCount * gridCount) { mutableListOf<FloorTri>() }
+    private val wallGrid = Array(gridCount * gridCount) { mutableListOf<WallSeg>() }
+
+    val minimapRects: List<MinimapRect>
+
+    private val solidFloorGroups = setOf(
+        "TerrainAndGround",
+        "RoadsAndBridges",
+        "CentralPark",
+        "CivicHall",
+        "WarehouseHarbor"
+    )
+    private val solidWallGroups = setOf(
+        "DowntownSkyscrapers",
+        "MidRiseDistrict",
+        "CivicHall",
+        "WarehouseHarbor",
+        "RiverAndWater"
+    )
+
+    init {
+        val rects = mutableListOf<MinimapRect>()
+
+        // Add exact static major features for crisp top-down minimap
+        rects.add(MinimapRect(42f, -160f, 82f, 160f, MinimapCategory.WATER))
+        rects.add(MinimapRect(-52f, 8f, -8f, 52f, MinimapCategory.PARK))
+        // Road strips
+        for (rz in WorldData.ROAD_Z) {
+            rects.add(MinimapRect(-160f, rz - 5.5f, 160f, rz + 5.5f, MinimapCategory.ROAD))
+        }
+        for (rx in WorldData.ROAD_X) {
+            rects.add(MinimapRect(rx - 5.5f, -160f, rx + 5.5f, 160f, MinimapCategory.ROAD))
+        }
+
+        val buildingFootprintSeen = HashSet<Long>()
+
+        for (prim in scene.primitives) {
+            val mesh = prim.meshName
+            val mat = scene.materials.getOrNull(prim.materialIndex)
+            val matName = mat?.name ?: ""
+            val isFloorGroup = mesh in solidFloorGroups && !prim.isWater
+            val isWallGroup = mesh in solidWallGroups && !prim.isWater
+            val isBuildingMapGroup = mesh == "DowntownSkyscrapers" ||
+                mesh == "MidRiseDistrict" ||
+                mesh == "CivicHall" ||
+                mesh == "WarehouseHarbor"
+
+            val pos = prim.positions
+            val idx = prim.indices
+
+            // Skip bridge towers/cables from solid floor height so player walks cleanly on deck
+            val isTallBridgeDecor = mesh == "RoadsAndBridges" && matName == "WhiteMetal"
+
+            // Skip street-level plaza base for building minimap footprints
+            val isGroundMat = matName == "Plaza" || matName == "Concrete" || matName == "Grass"
+
+            var t = 0
+            while (t + 2 < idx.size) {
+                val i0 = idx[t] * 3
+                val i1 = idx[t + 1] * 3
+                val i2 = idx[t + 2] * 3
+                t += 3
+
+                val x0 = pos[i0]; val y0 = pos[i0 + 1]; val z0 = pos[i0 + 2]
+                val x1 = pos[i1]; val y1 = pos[i1 + 1]; val z1 = pos[i1 + 2]
+                val x2 = pos[i2]; val y2 = pos[i2 + 1]; val z2 = pos[i2 + 2]
+
+                // Compute geometric face normal
+                val ux = x1 - x0; val uy = y1 - y0; val uz = z1 - z0
+                val vx = x2 - x0; val vy = y2 - y0; val vz = z2 - z0
+                val nx = uy * vz - uz * vy
+                val ny = uz * vx - ux * vz
+                val nz = ux * vy - uy * vx
+                val nLen = sqrt(nx * nx + ny * ny + nz * nz)
+                if (nLen < 1e-5f) continue
+                val nny = ny / nLen
+
+                val minX = min(x0, min(x1, x2))
+                val maxX = max(x0, max(x1, x2))
+                val minY = min(y0, min(y1, y2))
+                val maxY = max(y0, max(y1, y2))
+                val minZ = min(z0, min(z1, z2))
+                val maxZ = max(z0, max(z1, z2))
+
+                // 1. Register walkable upward-facing triangles
+                if (isFloorGroup && !isTallBridgeDecor && nny > 0.52f && maxY <= 4.5f) {
+                    val tri = FloorTri(x0, y0, z0, x1, y1, z1, x2, y2, z2, minX, maxX, minZ, maxZ, maxY)
+                    forEachCell(minX, maxX, minZ, maxZ) { cell ->
+                        floorGrid[cell].add(tri)
+                    }
+                }
+
+                // 2. Register solid vertical walls for buildings & river embankments
+                if (isWallGroup && abs(nny) < 0.35f && maxY > 0.45f && minY < 4.5f) {
+                    // Use the widest horizontal projection of the triangle as wall segment
+                    val d01 = (x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0)
+                    val d12 = (x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1)
+                    val d20 = (x0 - x2) * (x0 - x2) + (z0 - z2) * (z0 - z2)
+                    val seg = when {
+                        d01 >= d12 && d01 >= d20 -> WallSeg(x0, z0, x1, z1, minY, maxY)
+                        d12 >= d01 && d12 >= d20 -> WallSeg(x1, z1, x2, z2, minY, maxY)
+                        else -> WallSeg(x2, z2, x0, z0, minY, maxY)
+                    }
+                    val segLenSq = (seg.x1 - seg.x0) * (seg.x1 - seg.x0) + (seg.z1 - seg.z0) * (seg.z1 - seg.z0)
+                    if (segLenSq > 0.09f) {
+                        forEachCell(minX, maxX, minZ, maxZ) { cell ->
+                            wallGrid[cell].add(seg)
+                        }
+                    }
+                }
+
+                // 3. Extract simplified building blocks for top-down minimap
+                if (isBuildingMapGroup && !isGroundMat && nny > 0.7f && maxY > 2.2f) {
+                    val bw = maxX - minX
+                    val bd = maxZ - minZ
+                    if (bw in 2f..65f && bd in 2f..65f) {
+                        val key = ((minX.toInt() / 2) and 0xFFFF).toLong() or
+                            (((minZ.toInt() / 2) and 0xFFFF).toLong() shl 16) or
+                            (((maxX.toInt() / 2) and 0xFFFF).toLong() shl 32) or
+                            (((maxZ.toInt() / 2) and 0xFFFF).toLong() shl 48)
+                        if (buildingFootprintSeen.add(key)) {
+                            val cat = when (mesh) {
+                                "CivicHall" -> MinimapCategory.CIVIC
+                                "WarehouseHarbor" -> MinimapCategory.HARBOR
+                                else -> MinimapCategory.BUILDING
+                            }
+                            rects.add(MinimapRect(minX, minZ, maxX, maxZ, cat))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Add subtle bridge deck guardrails along the 5 bridges spanning X ∈ [41, 83]
+        for (rz in WorldData.ROAD_Z) {
+            wallGrid.forEachCell(41f, 83f, rz - 6.6f, rz - 6.0f, WallSeg(41f, rz - 6.3f, 83f, rz - 6.3f, 0f, 3.0f))
+            wallGrid.forEachCell(41f, 83f, rz + 6.0f, rz + 6.6f, WallSeg(41f, rz + 6.3f, 83f, rz + 6.3f, 0f, 3.0f))
+        }
+
+        minimapRects = rects
+    }
+
+    private fun Array<MutableList<WallSeg>>.forEachCell(minX: Float, maxX: Float, minZ: Float, maxZ: Float, seg: WallSeg) {
+        val c0x = cellIndex(minX); val c1x = cellIndex(maxX)
+        val c0z = cellIndex(minZ); val c1z = cellIndex(maxZ)
+        for (cz in c0z..c1z) {
+            for (cx in c0x..c1x) {
+                this[cz * gridCount + cx].add(seg)
+            }
+        }
+    }
+
+    private inline fun forEachCell(minX: Float, maxX: Float, minZ: Float, maxZ: Float, action: (Int) -> Unit) {
+        val c0x = cellIndex(minX); val c1x = cellIndex(maxX)
+        val c0z = cellIndex(minZ); val c1z = cellIndex(maxZ)
+        for (cz in c0z..c1z) {
+            for (cx in c0x..c1x) {
+                action(cz * gridCount + cx)
+            }
+        }
+    }
+
+    private fun cellIndex(coord: Float): Int {
+        return floor((coord - gridMin) / cellSize).toInt().coerceIn(0, gridCount - 1)
+    }
+
+    /**
+     * Queries highest walkable floor at (px, pz) below (currentFeetY + stepOffset).
+     */
+    fun queryGroundHeight(px: Float, pz: Float, currentFeetY: Float, stepOffset: Float = WorldData.STEP_OFFSET): Float {
+        val cx = cellIndex(px)
+        val cz = cellIndex(pz)
+        val tris = floorGrid[cz * gridCount + cx]
+        val maxAllowedY = currentFeetY + stepOffset
+        var bestY = Float.NEGATIVE_INFINITY
+
+        for (i in tris.indices) {
+            val t = tris[i]
+            if (px < t.minX - 0.05f || px > t.maxX + 0.05f || pz < t.minZ - 0.05f || pz > t.maxZ + 0.05f) continue
+            val y = barycentricHeight(t, px, pz)
+            if (y != null && y <= maxAllowedY && y > bestY) {
+                bestY = y
+            }
+        }
+        return bestY
+    }
+
+    /**
+     * Resolves player horizontal circle (px, pz, radius) against solid building/river walls.
+     * Returns adjusted (x, z) Pair.
+     */
+    fun resolveWalls(px: Float, py: Float, pz: Float, radius: Float, playerHeight: Float): Pair<Float, Float> {
+        var x = px.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT)
+        var z = pz.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT)
+        val footY = py + 0.25f
+        val headY = py + playerHeight - 0.1f
+
+        val rSq = radius * radius
+
+        repeat(3) {
+            val c0x = cellIndex(x - radius)
+            val c1x = cellIndex(x + radius)
+            val c0z = cellIndex(z - radius)
+            val c1z = cellIndex(z + radius)
+
+            for (cz in c0z..c1z) {
+                for (cx in c0x..c1x) {
+                    val segs = wallGrid[cz * gridCount + cx]
+                    for (i in segs.indices) {
+                        val s = segs[i]
+                        if (s.maxY < footY || s.minY > headY) continue
+                        val abx = s.x1 - s.x0
+                        val abz = s.z1 - s.z0
+                        val abLenSq = abx * abx + abz * abz
+                        if (abLenSq < 1e-6f) continue
+                        val t = (((x - s.x0) * abx + (z - s.z0) * abz) / abLenSq).coerceIn(0f, 1f)
+                        val closestX = s.x0 + abx * t
+                        val closestZ = s.z0 + abz * t
+                        val dx = x - closestX
+                        val dz = z - closestZ
+                        val distSq = dx * dx + dz * dz
+                        if (distSq < rSq) {
+                            val dist = sqrt(distSq)
+                            if (dist > 1e-4f) {
+                                val push = radius - dist
+                                x += (dx / dist) * push
+                                z += (dz / dist) * push
+                            } else {
+                                // Perpendicular push fallback
+                                val len = sqrt(abLenSq)
+                                x += (-abz / len) * radius
+                                z += (abx / len) * radius
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prevent walking into Central Park central water fountain pedestal at (-30, 30)
+        val fx = x - (-30f)
+        val fz = z - 30f
+        val fDistSq = fx * fx + fz * fz
+        val fMinR = 5.6f + radius
+        if (fDistSq < fMinR * fMinR && py < 1.2f) {
+            val fDist = sqrt(fDistSq).coerceAtLeast(1e-4f)
+            x = -30f + (fx / fDist) * fMinR
+            z = 30f + (fz / fDist) * fMinR
+        }
+
+        return Pair(
+            x.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT),
+            z.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT)
+        )
+    }
+
+    private fun barycentricHeight(t: FloorTri, px: Float, pz: Float): Float? {
+        val v0x = t.x2 - t.x0; val v0z = t.z2 - t.z0
+        val v1x = t.x1 - t.x0; val v1z = t.z1 - t.z0
+        val v2x = px - t.x0; val v2z = pz - t.z0
+        val denom = v0x * v1z - v1x * v0z
+        if (abs(denom) < 1e-5f) return null
+        val u = (v2x * v1z - v1x * v2z) / denom
+        val v = (v0x * v2z - v2x * v0z) / denom
+        val eps = -0.02f
+        if (u >= eps && v >= eps && u + v <= 1f - eps) {
+            val w = 1f - u - v
+            return w * t.y0 + v * t.y1 + u * t.y2
+        }
+        return null
+    }
+}
