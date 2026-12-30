@@ -11,6 +11,7 @@ env:
   UNITY_VERSION: 2022.3.40f1
   APP_NAME: Explorer
   PACKAGE_NAME: com.explorer.xnxxmnxx.bd
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build-android-apk:
@@ -24,11 +25,17 @@ jobs:
         with:
           lfs: true
 
-      - name: Free Disk Space (Optional Safety)
+      - name: Check Unity License Secrets
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          df -h
+          if [ -z "$UNITY_LICENSE" ] && [ -z "$UNITY_SERIAL" ]; then
+            echo "::error::UNITY_LICENSE অথবা UNITY_SERIAL সিক্রেট সেট করা নেই! GitHub Settings -> Secrets and variables -> Actions এ গিয়ে UNITY_LICENSE, UNITY_EMAIL এবং UNITY_PASSWORD যোগ করুন।"
+            exit 1
+          fi
 
       - name: Cache Unity Library
         uses: actions/cache@v4
@@ -42,6 +49,7 @@ jobs:
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
@@ -52,13 +60,15 @@ jobs:
           buildsPath: Builds
           buildName: Explorer
 
-      - name: Locate Built APK
-        id: find_apk
+      - name: Verify Built APK
         run: |
-          ls -la Builds/Android || ls -la Builds || true
           APK=$(find Builds -name "*.apk" | head -n 1)
-          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          if [ -z "$APK" ]; then
+            echo "::error::কোনো .apk ফাইল পাওয়া যায়নি!"
+            exit 1
+          fi
           echo "Found APK: $APK"
+          ls -lh "$APK"
 
       - name: Upload Explorer APK Artifact
         uses: actions/upload-artifact@v4
