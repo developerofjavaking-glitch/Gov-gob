@@ -49,22 +49,31 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     val settings: StateFlow<SettingsState> = _settings.asStateFlow()
 
     private var loadedScene: GlbCityScene? = null
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     init {
         loadCityWorld()
     }
 
     fun loadCityWorld() {
+        loadJob?.cancel()
         _loadState.value = ExplorerLoadState.Loading
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.Default) {
-                    val scene = GlbLoader.loadFromAssets(getApplication(), "big_city_unity_map.glb")
-                    val collision = WorldCollision(scene)
-                    scene to collision
+                val scene = withContext(Dispatchers.IO) {
+                    GlbLoader.loadFromAssets(getApplication(), "big_city_unity_map.glb")
                 }
-                loadedScene = result.first
-                _loadState.value = ExplorerLoadState.Ready(result.first, result.second)
+                val collision = withContext(Dispatchers.Default) {
+                    WorldCollision(scene)
+                }
+                val previous = loadedScene
+                loadedScene = scene
+                _loadState.value = ExplorerLoadState.Ready(scene, collision)
+                if (previous != null && previous !== scene) {
+                    previous.markDisposedAndRecycle()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 _loadState.value = ExplorerLoadState.Error(t.message ?: "Unable to read city map")
             }
@@ -131,7 +140,10 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        loadJob?.cancel()
+        loadJob = null
         audioManager.release()
-        loadedScene?.recycleBitmaps()
+        loadedScene?.markDisposedAndRecycle()
+        loadedScene = null
     }
 }

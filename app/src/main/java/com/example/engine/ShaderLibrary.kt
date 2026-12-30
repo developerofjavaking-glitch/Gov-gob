@@ -23,6 +23,8 @@ object ShaderLibrary {
     """
 
     const val PBR_VERT = """#version 300 es
+        precision highp float;
+        precision highp int;
         layout(location = 0) in vec3 aPos;
         layout(location = 1) in vec3 aNorm;
         layout(location = 2) in vec2 aUv;
@@ -66,6 +68,7 @@ object ShaderLibrary {
 
     const val PBR_FRAG = """#version 300 es
         precision highp float;
+        precision highp int;
 
         in vec3 vWorldPos;
         in vec3 vNormal;
@@ -104,6 +107,7 @@ object ShaderLibrary {
         uniform float uTime;
         uniform float uClipY;
         uniform int uUseClip;
+        uniform float uAlphaCutoff;
 
         out vec4 fragColor;
 
@@ -182,6 +186,7 @@ object ShaderLibrary {
                 albedo *= tex.rgb;
                 alpha *= tex.a;
             }
+            if (uAlphaCutoff > 0.0 && alpha < uAlphaCutoff) discard;
 
             vec3 N = normalize(vNormal);
             vec3 V = normalize(uCamPos - vWorldPos);

@@ -171,7 +171,7 @@ class CityGlRenderer(
     private var uHasSsr = 0; private var uSsrColorMap = 0
     private var uWaterMode = 0; private var uIsFoliage = 0; private var uIsSand = 0
     private var uIsSunset = 0; private var uTime = 0
-    private var uClipY = 0; private var uUseClip = 0
+    private var uClipY = 0; private var uUseClip = 0; private var uAlphaCutoff = 0
 
     // Instancing uniforms
     private var instVp = 0; private var instFlapAmp = 0; private var instTime = 0
@@ -385,7 +385,12 @@ class CityGlRenderer(
 
         gpuPrimitives.clear()
         uploadedTextures.clear()
-        for (bmp in cityScene.textures) uploadedTextures.add(uploadTexture(bmp))
+        cityScene.useTextures { bitmaps ->
+            for (bmp in bitmaps) {
+                if (!bmp.isRecycled) uploadedTextures.add(uploadTexture(bmp))
+                else uploadedTextures.add(0)
+            }
+        }
 
         for (prim in cityScene.primitives) {
             val mat = cityScene.materials.getOrElse(prim.materialIndex) {
@@ -518,6 +523,7 @@ class CityGlRenderer(
         uTime = GLES30.glGetUniformLocation(pbrProg, "uTime")
         uClipY = GLES30.glGetUniformLocation(pbrProg, "uClipY")
         uUseClip = GLES30.glGetUniformLocation(pbrProg, "uUseClip")
+        uAlphaCutoff = GLES30.glGetUniformLocation(pbrProg, "uAlphaCutoff")
 
         instVp = GLES30.glGetUniformLocation(instProg, "uVp")
         instFlapAmp = GLES30.glGetUniformLocation(instProg, "uFlapAmp")
@@ -1099,6 +1105,7 @@ class CityGlRenderer(
         GLES30.glUniform1i(uWaterMode, 0)
         GLES30.glUniform1i(uIsFoliage, 0)
         GLES30.glUniform1i(uIsSand, 0)
+        GLES30.glUniform1f(uAlphaCutoff, 0f)
 
         for (p in gpuPrimitives) {
             if (p.isWater) continue
@@ -1107,6 +1114,7 @@ class CityGlRenderer(
             drawGlbPrim(p, preset.emissiveBoost)
         }
         GLES30.glUniform1i(uIsFoliage, 0)
+        GLES30.glUniform1f(uAlphaCutoff, 0f)
 
         // Expanded Coastal Island, Golden Sandy Beaches, Coastal Ring Road, Ocean Piers & Props
         drawIslandWorld(activeVp)
@@ -1146,6 +1154,7 @@ class CityGlRenderer(
             // 1. River & Central Park Fountain water
             GLES30.glUniform1i(uWaterMode, 1)
             for (p in gpuPrimitives) { if (p.isWater) drawGlbPrim(p, preset.emissiveBoost) }
+            GLES30.glUniform1f(uAlphaCutoff, 0f)
 
             // 2. Endless Surrounding Ocean with waves, turquoise depth tint, white surf foam & sunset sun-path
             GLES30.glDisableVertexAttribArray(2)
@@ -1178,6 +1187,7 @@ class CityGlRenderer(
         GLES30.glUniform3f(uEmissive, m.emissive[0] * emissiveBoost, m.emissive[1] * emissiveBoost, m.emissive[2] * emissiveBoost)
         GLES30.glUniform1f(uMetallic, m.metallic)
         GLES30.glUniform1f(uRoughness, m.roughness)
+        GLES30.glUniform1f(uAlphaCutoff, if (m.alphaMode == GlbAlphaMode.MASK) m.alphaCutoff else 0f)
         if (p.glTextureId != 0) {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, p.glTextureId)
             GLES30.glUniform1i(uUseTex, 1)
@@ -1613,6 +1623,7 @@ class CityGlRenderer(
     }
 
     private fun uploadTexture(bmp: Bitmap): Int {
+        if (bmp.isRecycled) return 0
         val ids = IntArray(1); GLES30.glGenTextures(1, ids, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
