@@ -30,7 +30,8 @@ data class GlbPrimitive(
 data class GlbCityScene(
     val textures: List<Bitmap>,
     val materials: List<GlbMaterial>,
-    val primitives: List<GlbPrimitive>
+    val primitives: List<GlbPrimitive>,
+    val treeTrunks: List<Pair<Float, Float>> = emptyList()
 ) {
     fun recycleBitmaps() {
         textures.forEach { if (!it.isRecycled) it.recycle() }
@@ -244,6 +245,140 @@ object GlbLoader {
             }
         }
 
-        return GlbCityScene(textures = textures, materials = materials, primitives = primitives)
+        val extractedTrunks = mutableListOf<Pair<Float, Float>>()
+        val cleanedPrimitives = processTreesAndFoliage(primitives, materials, extractedTrunks)
+
+        return GlbCityScene(
+            textures = textures,
+            materials = materials,
+            primitives = cleanedPrimitives,
+            treeTrunks = extractedTrunks
+        )
+    }
+
+    /**
+     * Fixes GLB tree bugs discovered in big_city_unity_map.glb:
+     * 1. Removes the tree standing directly on ROAD_X = 118 near (117.3, -13.0) (both trunk and canopy).
+     * 2. Extracts unique trunk base (x, z) coordinates for cylindrical collision.
+     * 3. Recomputes smooth outward+upward vertex normals for Leaf0/Leaf1 (replacing flat horizontal ny=0 normals)
+     *    and flips any inward-wound canopy triangles.
+     */
+    private fun processTreesAndFoliage(
+        rawPrims: List<GlbPrimitive>,
+        materials: List<GlbMaterial>,
+        outTrunks: MutableList<Pair<Float, Float>>
+    ): List<GlbPrimitive> {
+        val blockX = 117.3f
+        val blockZ = -13.0f
+        val blockRadSq = 4.6f * 4.6f
+
+        val result = ArrayList<GlbPrimitive>(rawPrims.size)
+
+        // First pass: filter road-blocking tree triangles and extract trunk base positions
+        for (p in rawPrims) {
+            if (p.meshName != "TreesAndFoliage") {
+                result.add(p)
+                continue
+            }
+            val matName = materials.getOrNull(p.materialIndex)?.name ?: ""
+            val isTrunk = matName.contains("Trunk", ignoreCase = true) || matName.contains("Bark", ignoreCase = true) || matName.contains("Wood", ignoreCase = true)
+
+            // Filter out triangles belonging to the road-blocking tree
+            val keptIdx = ArrayList<Int>(p.indices.size)
+            var t = 0
+            while (t + 2 < p.indices.size) {
+                val i0 = p.indices[t]
+                val i1 = p.indices[t + 1]
+                val i2 = p.indices[t + 2]
+                t += 3
+                val cx = (p.positions[i0 * 3] + p.positions[i1 * 3] + p.positions[i2 * 3]) / 3f
+                val cz = (p.positions[i0 * 3 + 2] + p.positions[i1 * 3 + 2] + p.positions[i2 * 3 + 2]) / 3f
+                val dx = cx - blockX
+                val dz = cz - blockZ
+                if (dx * dx + dz * dz < blockRadSq) continue
+                keptIdx.add(i0); keptIdx.add(i1); keptIdx.add(i2)
+            }
+            val filteredIndices = keptIdx.toIntArray()
+
+            if (isTrunk) {
+                // Cluster trunk base vertices (y < 0.25m) into unique tree centers
+                val seen = mutableListOf<Pair<Float, Float>>()
+                val vertCount = p.positions.size / 3
+                for (vi in 0 until vertCount) {
+                    val x = p.positions[vi * 3]
+                    val y = p.positions[vi * 3 + 1]
+                    val z = p.positions[vi * 3 + 2]
+                    if (y > 0.25f) continue
+                    val bdx = x - blockX; val bdz = z - blockZ
+                    if (bdx * bdx + bdz * bdz < blockRadSq) continue
+                    if (seen.none { (sx, sz) -> (x - sx) * (x - sx) + (z - sz) * (z - sz) < 2.2f * 2.2f }) {
+                        seen.add(Pair(x, z))
+                    }
+                }
+                outTrunks.addAll(seen)
+                result.add(p.copy(indices = filteredIndices))
+            } else {
+                // Recompute lush outward+upward normals for canopy leaves using nearest trunk as crown center
+                val newNorms = p.normals.copyOf()
+                result.add(p.copy(normals = newNorms, indices = filteredIndices))
+            }
+        }
+
+        // Second pass: smooth Leaf0/Leaf1 canopy normals & winding around the extracted trunk centers
+        if (outTrunks.isNotEmpty()) {
+            for (ri in result.indices) {
+                val p = result[ri]
+                if (p.meshName != "TreesAndFoliage") continue
+                val matName = materials.getOrNull(p.materialIndex)?.name ?: ""
+                val isLeaf = matName.contains("Leaf", ignoreCase = true) || matName.contains("Foliage", ignoreCase = true)
+                if (!isLeaf) continue
+
+                val pos = p.positions
+                val norms = p.normals
+                val idx = p.indices
+                val vc = pos.size / 3
+                for (vi in 0 until vc) {
+                    val x = pos[vi * 3]
+                    val y = pos[vi * 3 + 1]
+                    val z = pos[vi * 3 + 2]
+                    var bestTx = x; var bestTz = z; var bestDSq = Float.MAX_VALUE
+                    for (tr in outTrunks) {
+                        val dSq = (x - tr.first) * (x - tr.first) + (z - tr.second) * (z - tr.second)
+                        if (dSq < bestDSq) {
+                            bestDSq = dSq; bestTx = tr.first; bestTz = tr.second
+                        }
+                    }
+                    val crownY = 4.6f
+                    var nx = x - bestTx
+                    var ny = (y - crownY) * 0.85f + 2.35f // Strong sunlit upward bias
+                    var nz = z - bestTz
+                    val len = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-4f)
+                    nx /= len; ny /= len; nz /= len
+                    norms[vi * 3] = nx
+                    norms[vi * 3 + 1] = ny
+                    norms[vi * 3 + 2] = nz
+                }
+
+                // Fix flipped triangle winding relative to outward crown direction
+                var t = 0
+                while (t + 2 < idx.size) {
+                    val a = idx[t] * 3; val b = idx[t + 1] * 3; val c = idx[t + 2] * 3
+                    val ux = pos[b] - pos[a]; val uy = pos[b + 1] - pos[a + 1]; val uz = pos[b + 2] - pos[a + 2]
+                    val vx = pos[c] - pos[a]; val vy = pos[c + 1] - pos[a + 1]; val vz = pos[c + 2] - pos[a + 2]
+                    val fnx = uy * vz - uz * vy
+                    val fny = uz * vx - ux * vz
+                    val fnz = ux * vy - uy * vx
+                    val anx = norms[a] + norms[b] + norms[c]
+                    val any = norms[a + 1] + norms[b + 1] + norms[c + 1]
+                    val anz = norms[a + 2] + norms[b + 2] + norms[c + 2]
+                    if (fnx * anx + fny * any + fnz * anz < 0f) {
+                        val tmp = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = tmp
+                    }
+                    t += 3
+                }
+            }
+        }
+
+        return result
     }
 }

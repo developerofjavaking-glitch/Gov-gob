@@ -38,9 +38,12 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val MapBg = Color(0xD90E1A28)
+private val MapBg = Color(0xE60B355B) // Deep ocean blue surrounding all sides
+private val MapShallow = Color(0xFF1A7A8C)
+private val MapSand = Color(0xFFE0C084)
+private val MapIslandGreen = Color(0xFF2B603F)
 private val MapWater = Color(0xFF1E5F8F)
-private val MapPark = Color(0xFF2D6A44)
+private val MapPark = Color(0xFF33784C)
 private val MapFountain = Color(0xFF4CA6D6)
 private val MapRoad = Color(0xFF334155)
 private val MapBuilding = Color(0xFF64748B)
@@ -73,15 +76,42 @@ fun MinimapOverlay(
             val h = size.height
             val cx = w * 0.5f
             val cy = h * 0.5f
-            // World ortho span matching MinimapController.cs (orthoSize = 62m -> 124m across)
-            val pxPerMeter = w / 128f
+            // Expanded radar view showing city blocks, coastal ring, golden beaches & ocean
+            val pxPerMeter = w / 228f
 
             withTransform({
-                // Rotate map opposite to player yaw so UP is always player's forward direction
                 rotate(degrees = -playerYawDeg, pivot = Offset(cx, cy))
                 translate(left = cx - playerX * pxPerMeter, top = cy - playerZ * pxPerMeter)
             }) {
-                // Draw static city layers in back-to-front order
+                // 1. Turquoise shallow water shelf around the island
+                drawRoundRect(
+                    color = MapShallow,
+                    topLeft = Offset(-306f * pxPerMeter, -306f * pxPerMeter),
+                    size = Size(612f * pxPerMeter, 612f * pxPerMeter),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(130f * pxPerMeter, 130f * pxPerMeter)
+                )
+                // 2. Golden sandy beach on all 4 sides & rounded corners
+                drawRoundRect(
+                    color = MapSand,
+                    topLeft = Offset(-WorldData.SHORELINE_DIST * pxPerMeter, -WorldData.SHORELINE_DIST * pxPerMeter),
+                    size = Size(WorldData.SHORELINE_DIST * 2f * pxPerMeter, WorldData.SHORELINE_DIST * 2f * pxPerMeter),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius((WorldData.ISLAND_CORNER_RADIUS + WorldData.BEACH_WIDTH) * pxPerMeter)
+                )
+                // 3. Expanded green coastal island base
+                drawRoundRect(
+                    color = MapIslandGreen,
+                    topLeft = Offset(-WorldData.ISLAND_GREEN_HALF * pxPerMeter, -WorldData.ISLAND_GREEN_HALF * pxPerMeter),
+                    size = Size(WorldData.ISLAND_GREEN_HALF * 2f * pxPerMeter, WorldData.ISLAND_GREEN_HALF * 2f * pxPerMeter),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(WorldData.ISLAND_CORNER_RADIUS * pxPerMeter)
+                )
+                // 4. Core city ground slab
+                drawRect(
+                    color = Color(0xFF475569).copy(alpha = 0.55f),
+                    topLeft = Offset(-WorldData.CITY_CORE_HALF * pxPerMeter, -WorldData.CITY_CORE_HALF * pxPerMeter),
+                    size = Size(WorldData.CITY_CORE_HALF * 2f * pxPerMeter, WorldData.CITY_CORE_HALF * 2f * pxPerMeter)
+                )
+
+                // Draw river & Central Park layers
                 for (r in rects) {
                     if (r.category == MinimapCategory.WATER || r.category == MinimapCategory.PARK) {
                         val color = if (r.category == MinimapCategory.WATER) MapWater else MapPark
@@ -98,7 +128,7 @@ fun MinimapOverlay(
                     radius = 5.5f * pxPerMeter,
                     center = Offset(-30f * pxPerMeter, 30f * pxPerMeter)
                 )
-                // Roads & bridges
+                // Roads, coastal ring road & bridges
                 for (r in rects) {
                     if (r.category == MinimapCategory.ROAD) {
                         drawRect(

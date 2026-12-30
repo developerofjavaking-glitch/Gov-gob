@@ -87,15 +87,15 @@ class BoidsSystem(val count: Int = 48) {
                 az += sepZ * 9.5f
             }
 
-            // Soft flock orbit around Central Park / River skyline so birds stay visible
-            val orbitX = 12f
-            val orbitZ = -10f
-            if (xi - orbitX > 95f) ax -= 6.5f
-            if (xi - orbitX < -95f) ax += 6.5f
-            if (zi - orbitZ > 95f) az -= 6.5f
-            if (zi - orbitZ < -95f) az += 6.5f
+            // Soft flock orbit across city skyline, beaches & ocean piers
+            val orbitX = 0f
+            val orbitZ = 0f
+            if (xi - orbitX > 195f) ax -= 6.5f
+            if (xi - orbitX < -195f) ax += 6.5f
+            if (zi - orbitZ > 195f) az -= 6.5f
+            if (zi - orbitZ < -195f) az += 6.5f
             if (yi < 24f) ay += 4.5f
-            if (yi > 68f) ay -= 4.5f
+            if (yi > 72f) ay -= 4.5f
 
             vx[i] += ax * dt
             vy[i] += ay * dt
@@ -117,7 +117,7 @@ class BoidsSystem(val count: Int = 48) {
 }
 
 /**
- * Animated articulated NPC pedestrians walking smoothly along sidewalks & park walkways.
+ * Animated articulated NPC pedestrians walking smoothly along sidewalks, park walkways, beaches & piers.
  */
 class NpcAgent(
     var x: Float,
@@ -167,7 +167,7 @@ class NpcSystem {
             floatArrayOf(0.90f, 0.34f, 0.18f),
             floatArrayOf(0.16f, 0.34f, 0.62f)
         )
-        // Sidewalk & plaza patrol routes staying strictly clear of car lanes & buildings
+        // Sidewalk, plaza, beach boardwalk & pier patrol routes staying strictly clear of car lanes & buildings
         val routes = listOf(
             // Central Park scenic perimeter
             floatArrayOf(-44f, 44f, -16f, 44f),
@@ -176,7 +176,7 @@ class NpcSystem {
             floatArrayOf(-16f, 16f, -16f, 44f),
             floatArrayOf(-38f, 38f, -22f, 38f),
             floatArrayOf(-22f, 22f, -38f, 22f),
-            // Downtown boulevard sidewalks (along Z = -8 / -52, X = -8 / 8)
+            // Downtown boulevard sidewalks
             floatArrayOf(-50f, -8f, -10f, -8f),
             floatArrayOf(-8f, -10f, -8f, -50f),
             floatArrayOf(8f, -10f, 8f, -50f),
@@ -184,12 +184,21 @@ class NpcSystem {
             // Civic Hall Plaza promenade
             floatArrayOf(88f, -18f, 112f, -18f),
             floatArrayOf(90f, -13f, 110f, -13f),
-            // Grand River Bridge sidewalks (along Z = ±6.8 wait - inside safe sidewalk ±5.6m? Actually keep along plaza approaches)
+            // Bridge approaches
             floatArrayOf(33f, -16f, 33f, 16f),
             floatArrayOf(89f, -16f, 89f, 16f),
             // Harbor Warehouse approach sidewalk
             floatArrayOf(110f, 12f, 110f, 52f),
-            floatArrayOf(126f, 12f, 126f, 52f)
+            floatArrayOf(126f, 12f, 126f, 52f),
+            // Beach promenade & 4 scenic ocean piers
+            floatArrayOf(-30f, 240f, -30f, 296f),
+            floatArrayOf(-30f, -240f, -30f, -296f),
+            floatArrayOf(-240f, 0f, -296f, 0f),
+            floatArrayOf(240f, 0f, 296f, 0f),
+            floatArrayOf(-90f, 248f, -44f, 248f),
+            floatArrayOf(-90f, -248f, -44f, -248f),
+            floatArrayOf(-248f, 20f, -248f, 90f),
+            floatArrayOf(248f, 20f, 248f, 90f)
         )
 
         val rng = Random(99)

@@ -38,12 +38,13 @@ enum class MinimapCategory {
  * Matches CityMapInitializer.cs SolidGroups exactly.
  */
 class WorldCollision(scene: GlbCityScene) {
-    private val cellSize = 10f
-    private val gridMin = -170f
-    private val gridCount = 34 // covers -170..170
+    private val cellSize = 12f
+    private val gridMin = -324f
+    private val gridCount = 54 // covers -324..324
 
     private val floorGrid = Array(gridCount * gridCount) { mutableListOf<FloorTri>() }
     private val wallGrid = Array(gridCount * gridCount) { mutableListOf<WallSeg>() }
+    private val trunkGrid = Array(gridCount * gridCount) { mutableListOf<TrunkCollider>() }
 
     val minimapRects: List<MinimapRect>
 
@@ -65,16 +66,30 @@ class WorldCollision(scene: GlbCityScene) {
     init {
         val rects = mutableListOf<MinimapRect>()
 
-        // Add exact static major features for crisp top-down minimap
-        rects.add(MinimapRect(42f, -160f, 82f, 160f, MinimapCategory.WATER))
+        // River stretching seamlessly all the way through the island into the surrounding ocean
+        rects.add(MinimapRect(WorldData.RIVER_MIN_X, -320f, WorldData.RIVER_MAX_X, 320f, MinimapCategory.WATER))
         rects.add(MinimapRect(-52f, 8f, -8f, 52f, MinimapCategory.PARK))
-        // Road strips
+
+        val rc = WorldData.COASTAL_RING_COORD
+        // Coastal ring road
+        rects.add(MinimapRect(-rc - 5.5f, -rc - 5.5f, -rc + 5.5f, rc + 5.5f, MinimapCategory.ROAD))
+        rects.add(MinimapRect(rc - 5.5f, -rc - 5.5f, rc + 5.5f, rc + 5.5f, MinimapCategory.ROAD))
+        rects.add(MinimapRect(-rc - 5.5f, -rc - 5.5f, rc + 5.5f, -rc + 5.5f, MinimapCategory.ROAD))
+        rects.add(MinimapRect(-rc - 5.5f, rc - 5.5f, rc + 5.5f, rc + 5.5f, MinimapCategory.ROAD))
+
+        // City roads extended to connect directly into the coastal ring road
         for (rz in WorldData.ROAD_Z) {
-            rects.add(MinimapRect(-160f, rz - 5.5f, 160f, rz + 5.5f, MinimapCategory.ROAD))
+            rects.add(MinimapRect(-rc, rz - 5.5f, rc, rz + 5.5f, MinimapCategory.ROAD))
         }
         for (rx in WorldData.ROAD_X) {
-            rects.add(MinimapRect(rx - 5.5f, -160f, rx + 5.5f, 160f, MinimapCategory.ROAD))
+            rects.add(MinimapRect(rx - 5.5f, -rc, rx + 5.5f, rc, MinimapCategory.ROAD))
         }
+
+        // 4 Wooden ocean piers on minimap (harbor wood tone)
+        rects.add(MinimapRect(-34.2f, 228f, -25.8f, 310f, MinimapCategory.HARBOR))
+        rects.add(MinimapRect(-34.2f, -310f, -25.8f, -228f, MinimapCategory.HARBOR))
+        rects.add(MinimapRect(-310f, -4.2f, -228f, 4.2f, MinimapCategory.HARBOR))
+        rects.add(MinimapRect(228f, -4.2f, 310f, 4.2f, MinimapCategory.HARBOR))
 
         val buildingFootprintSeen = HashSet<Long>()
 
@@ -109,7 +124,6 @@ class WorldCollision(scene: GlbCityScene) {
                 val x1 = pos[i1]; val y1 = pos[i1 + 1]; val z1 = pos[i1 + 2]
                 val x2 = pos[i2]; val y2 = pos[i2 + 1]; val z2 = pos[i2 + 2]
 
-                // Compute geometric face normal
                 val ux = x1 - x0; val uy = y1 - y0; val uz = z1 - z0
                 val vx = x2 - x0; val vy = y2 - y0; val vz = z2 - z0
                 val nx = uy * vz - uz * vy
@@ -136,7 +150,6 @@ class WorldCollision(scene: GlbCityScene) {
 
                 // 2. Register solid vertical walls for buildings & river embankments
                 if (isWallGroup && abs(nny) < 0.35f && maxY > 0.45f && minY < 4.5f) {
-                    // Use the widest horizontal projection of the triangle as wall segment
                     val d01 = (x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0)
                     val d12 = (x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1)
                     val d20 = (x0 - x2) * (x0 - x2) + (z0 - z2) * (z0 - z2)
@@ -175,13 +188,49 @@ class WorldCollision(scene: GlbCityScene) {
             }
         }
 
-        // Add subtle bridge deck guardrails along the 5 bridges spanning X ∈ [41, 83]
-        for (rz in WorldData.ROAD_Z) {
+        // Guardrails along the 5 city bridges + 2 new coastal ring bridges over X ∈ [41, 83]
+        val allBridgeZs = WorldData.ROAD_Z + floatArrayOf(-rc, rc)
+        for (rz in allBridgeZs) {
             wallGrid.forEachCell(41f, 83f, rz - 6.6f, rz - 6.0f, WallSeg(41f, rz - 6.3f, 83f, rz - 6.3f, 0f, 3.0f))
             wallGrid.forEachCell(41f, 83f, rz + 6.0f, rz + 6.6f, WallSeg(41f, rz + 6.3f, 83f, rz + 6.3f, 0f, 3.0f))
         }
 
+        // River embankment extension guardrails from Z = ±160m to ±230m (leaving coastal bridges at ±205 open)
+        for (sideX in floatArrayOf(WorldData.RIVER_MIN_X - 0.5f, WorldData.RIVER_MAX_X + 0.5f)) {
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, 160f, 199f, WallSeg(sideX, 160f, sideX, 199f, -2f, 2.5f))
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, 211f, 232f, WallSeg(sideX, 211f, sideX, 232f, -2f, 2.5f))
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, -199f, -160f, WallSeg(sideX, -199f, sideX, -160f, -2f, 2.5f))
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, -232f, -211f, WallSeg(sideX, -232f, sideX, -211f, -2f, 2.5f))
+        }
+
+        // Register city tree trunk colliders extracted by GlbLoader
+        for (t in scene.treeTrunks) {
+            addTrunkCollider(TrunkCollider(t.first, t.second, 0.52f))
+        }
+
+        // Wooden pier side railings so player walks safely along all 4 ocean piers
+        for (px in floatArrayOf(-30f)) {
+            wallGrid.forEachCell(px - 4.3f, px - 3.7f, 232f, 302f, WallSeg(px - 3.95f, 232f, px - 3.95f, 302f, 0f, 3.0f))
+            wallGrid.forEachCell(px + 3.7f, px + 4.3f, 232f, 302f, WallSeg(px + 3.95f, 232f, px + 3.95f, 302f, 0f, 3.0f))
+            wallGrid.forEachCell(px - 4.3f, px - 3.7f, -302f, -232f, WallSeg(px - 3.95f, -302f, px - 3.95f, -232f, 0f, 3.0f))
+            wallGrid.forEachCell(px + 3.7f, px + 4.3f, -302f, -232f, WallSeg(px + 3.95f, -302f, px + 3.95f, -232f, 0f, 3.0f))
+        }
+        wallGrid.forEachCell(-302f, -232f, -4.3f, -3.7f, WallSeg(-302f, -3.95f, -232f, -3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(-302f, -232f, 3.7f, 4.3f, WallSeg(-302f, 3.95f, -232f, 3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(232f, 302f, -4.3f, -3.7f, WallSeg(232f, -3.95f, 302f, -3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(232f, 302f, 3.7f, 4.3f, WallSeg(232f, 3.95f, 302f, 3.95f, 0f, 3.0f))
+
         minimapRects = rects
+    }
+
+    fun addTrunkCollider(tc: TrunkCollider) {
+        forEachCell(tc.x - tc.radius, tc.x + tc.radius, tc.z - tc.radius, tc.z + tc.radius) { cell ->
+            trunkGrid[cell].add(tc)
+        }
+    }
+
+    fun addTrunkColliders(list: List<TrunkCollider>) {
+        for (tc in list) addTrunkCollider(tc)
     }
 
     private fun Array<MutableList<WallSeg>>.forEachCell(minX: Float, maxX: Float, minZ: Float, maxZ: Float, seg: WallSeg) {
@@ -210,46 +259,71 @@ class WorldCollision(scene: GlbCityScene) {
 
     /**
      * Queries highest walkable floor at (px, pz) below (currentFeetY + stepOffset).
+     * Includes coastal piers, arched coastal bridges, sloping beaches, and seam fallback.
      */
     fun queryGroundHeight(px: Float, pz: Float, currentFeetY: Float, stepOffset: Float = WorldData.STEP_OFFSET): Float {
-        val cx = cellIndex(px)
-        val cz = cellIndex(pz)
-        val tris = floorGrid[cz * gridCount + cx]
         val maxAllowedY = currentFeetY + stepOffset
         var bestY = Float.NEGATIVE_INFINITY
 
+        // 1. Spatial grid from GLB city
+        val cx = cellIndex(px)
+        val cz = cellIndex(pz)
+        val tris = floorGrid[cz * gridCount + cx]
         for (i in tris.indices) {
             val t = tris[i]
-            if (px < t.minX - 0.05f || px > t.maxX + 0.05f || pz < t.minZ - 0.05f || pz > t.maxZ + 0.05f) continue
+            if (px < t.minX - 0.08f || px > t.maxX + 0.08f || pz < t.minZ - 0.08f || pz > t.maxZ + 0.08f) continue
             val y = barycentricHeight(t, px, pz)
             if (y != null && y <= maxAllowedY && y > bestY) {
                 bestY = y
+            }
+        }
+
+        // 2. Wooden ocean piers
+        val pierY = WorldData.pierHeightAt(px, pz)
+        if (pierY != null && pierY <= maxAllowedY && pierY > bestY) {
+            bestY = pierY
+        }
+
+        // 3. Coastal ring road river bridges at Z = ±205m spanning X ∈ [38..86]
+        val rc = WorldData.COASTAL_RING_COORD
+        if (px in 38f..86f && (abs(pz - rc) < 6.0f || abs(pz + rc) < 6.0f)) {
+            val t = ((px - 38f) / 48f).coerceIn(0f, 1f)
+            val bridgeY = 0.06f + kotlin.math.sin(t * kotlin.math.PI).toFloat() * 1.65f
+            if (bridgeY <= maxAllowedY && bridgeY > bestY) bestY = bridgeY
+        }
+
+        // 4. Analytical fallback for outer greenbelt, golden sloping beaches, seabed & tiny GLB seams
+        if (!bestY.isFinite()) {
+            val inRiverChannel = px in (WorldData.RIVER_MIN_X + 0.5f)..(WorldData.RIVER_MAX_X - 0.5f) && abs(pz) < WorldData.ISLAND_GREEN_HALF
+            bestY = if (inRiverChannel) {
+                WorldData.WATER_LEVEL - 0.35f // Shallow splash floor in river if somehow reached
+            } else {
+                WorldData.outerTerrainHeight(px, pz)
             }
         }
         return bestY
     }
 
     /**
-     * Resolves player horizontal circle (px, pz, radius) against solid building/river walls.
-     * Returns adjusted (x, z) Pair.
+     * Resolves player horizontal circle (px, pz, radius) against solid building/river walls,
+     * tree trunk cylinders, fountain basin, and softly clamps to the island + shallow beach surf.
      */
     fun resolveWalls(px: Float, py: Float, pz: Float, radius: Float, playerHeight: Float): Pair<Float, Float> {
-        var x = px.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT)
-        var z = pz.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT)
+        var (x, z) = WorldData.clampToIsland(px, pz)
         val footY = py + 0.25f
         val headY = py + playerHeight - 0.1f
-
         val rSq = radius * radius
 
         repeat(3) {
-            val c0x = cellIndex(x - radius)
-            val c1x = cellIndex(x + radius)
-            val c0z = cellIndex(z - radius)
-            val c1z = cellIndex(z + radius)
+            val c0x = cellIndex(x - radius - 1.2f)
+            val c1x = cellIndex(x + radius + 1.2f)
+            val c0z = cellIndex(z - radius - 1.2f)
+            val c1z = cellIndex(z + radius + 1.2f)
 
             for (cz in c0z..c1z) {
                 for (cx in c0x..c1x) {
-                    val segs = wallGrid[cz * gridCount + cx]
+                    val cellIdx = cz * gridCount + cx
+                    val segs = wallGrid[cellIdx]
                     for (i in segs.indices) {
                         val s = segs[i]
                         if (s.maxY < footY || s.minY > headY) continue
@@ -270,11 +344,26 @@ class WorldCollision(scene: GlbCityScene) {
                                 x += (dx / dist) * push
                                 z += (dz / dist) * push
                             } else {
-                                // Perpendicular push fallback
                                 val len = sqrt(abLenSq)
                                 x += (-abz / len) * radius
                                 z += (abx / len) * radius
                             }
+                        }
+                    }
+
+                    // Tree trunks, palms, lifeguard towers & coastal boulders
+                    val trunks = trunkGrid[cellIdx]
+                    for (i in trunks.indices) {
+                        val tc = trunks[i]
+                        if (tc.maxY < footY || tc.minY > headY) continue
+                        val dx = x - tc.x
+                        val dz = z - tc.z
+                        val minR = radius + tc.radius
+                        val dSq = dx * dx + dz * dz
+                        if (dSq < minR * minR) {
+                            val d = sqrt(dSq).coerceAtLeast(1e-4f)
+                            x = tc.x + (dx / d) * minR
+                            z = tc.z + (dz / d) * minR
                         }
                     }
                 }
@@ -292,10 +381,7 @@ class WorldCollision(scene: GlbCityScene) {
             z = 30f + (fz / fDist) * fMinR
         }
 
-        return Pair(
-            x.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT),
-            z.coerceIn(-WorldData.WORLD_HALF_EXTENT, WorldData.WORLD_HALF_EXTENT)
-        )
+        return WorldData.clampToIsland(x, z)
     }
 
     private fun barycentricHeight(t: FloorTri, px: Float, pz: Float): Float? {

@@ -169,7 +169,8 @@ class CityGlRenderer(
     private var uHasShadow = 0; private var uShadowMap = 0
     private var uHasPlanarRefl = 0; private var uPlanarReflMap = 0
     private var uHasSsr = 0; private var uSsrColorMap = 0
-    private var uIsWater = 0; private var uIsSunset = 0; private var uTime = 0
+    private var uWaterMode = 0; private var uIsFoliage = 0; private var uIsSand = 0
+    private var uIsSunset = 0; private var uTime = 0
     private var uClipY = 0; private var uUseClip = 0
 
     // Instancing uniforms
@@ -228,6 +229,26 @@ class CityGlRenderer(
     private lateinit var orbHaloMesh: GpuSimpleMesh
     private lateinit var lampConeMesh: GpuSimpleMesh
     private lateinit var sunShaftMesh: GpuSimpleMesh
+
+    // Expanded Island, Golden Beaches, Piers, Surrounding Ocean & Coastal Props
+    private lateinit var islandData: IslandWorldData
+    private lateinit var islandOuterLandMesh: GpuSimpleMesh
+    private lateinit var islandRiverbankMesh: GpuSimpleMesh
+    private lateinit var islandBeachSandMesh: GpuSimpleMesh
+    private lateinit var islandCoastalRoadMesh: GpuSimpleMesh
+    private lateinit var islandCoastalStripeMesh: GpuSimpleMesh
+    private lateinit var islandPierDeckMesh: GpuSimpleMesh
+    private lateinit var islandPierRailMesh: GpuSimpleMesh
+    private lateinit var islandOceanMesh: GpuSimpleMesh
+    private lateinit var islandPalmTrunkMesh: GpuSimpleMesh
+    private lateinit var islandPalmFrondMesh: GpuSimpleMesh
+    private lateinit var islandParkTrunkMesh: GpuSimpleMesh
+    private lateinit var islandParkLeafMesh: GpuSimpleMesh
+    private lateinit var islandUmbRedMesh: GpuSimpleMesh
+    private lateinit var islandUmbBlueMesh: GpuSimpleMesh
+    private lateinit var islandUmbPoleMesh: GpuSimpleMesh
+    private lateinit var islandLifeguardMesh: GpuSimpleMesh
+    private lateinit var islandRockMesh: GpuSimpleMesh
 
     // Hardware Instancing VAOs / Buffers
     private var boidVao = 0; private var boidIndexCount = 0; private var boidInstPosVbo = 0; private var boidInstYawVbo = 0; private var boidInstColVbo = 0
@@ -384,8 +405,8 @@ class CityGlRenderer(
             gpuPrimitives.add(GpuPrim(prim.meshName, vbo, ibo, prim.indices.size, mat, texId, prim.isWater))
         }
 
-        // Sky & stars
-        val skyVerts = ProceduralGeometry.createSkyDome()
+        // Sky & stars expanded for massive island & endless ocean horizon
+        val skyVerts = ProceduralGeometry.createSkyDome(radius = 1550f)
         skyVertCount = skyVerts.size / 3
         skyVbo = createFloatVbo(skyVerts)
 
@@ -394,7 +415,7 @@ class CityGlRenderer(
         for (i in 0 until starCount) {
             val th = starRng.nextFloat() * 2f * PI.toFloat()
             val ph = (0.05f + starRng.nextFloat() * 0.44f) * PI.toFloat()
-            val r = 380f
+            val r = 1450f
             starVerts[i * 3] = r * sin(ph) * cos(th)
             starVerts[i * 3 + 1] = r * cos(ph)
             starVerts[i * 3 + 2] = r * sin(ph) * sin(th)
@@ -434,6 +455,27 @@ class CityGlRenderer(
         lampConeMesh = uploadSimpleMesh(DetailedModels.volumetricCone(0.25f, 3.8f, 5.9f, 16))
         sunShaftMesh = uploadSimpleMesh(DetailedModels.volumetricCone(2.6f, 18.0f, 92.0f, 14))
 
+        // Build & upload expanded coastal island, sloping golden beaches, ocean piers, endless ocean & props
+        islandData = IslandBuilder.build()
+        collision.addTrunkColliders(islandData.trunkColliders)
+        islandOuterLandMesh = uploadSimpleMesh(islandData.outerLandMesh)
+        islandRiverbankMesh = uploadSimpleMesh(islandData.riverbankMesh)
+        islandBeachSandMesh = uploadSimpleMesh(islandData.beachSandMesh)
+        islandCoastalRoadMesh = uploadSimpleMesh(islandData.coastalRoadMesh)
+        islandCoastalStripeMesh = uploadSimpleMesh(islandData.coastalStripeMesh)
+        islandPierDeckMesh = uploadSimpleMesh(islandData.pierDeckMesh)
+        islandPierRailMesh = uploadSimpleMesh(islandData.pierRailMesh)
+        islandOceanMesh = uploadSimpleMesh(islandData.oceanMesh)
+        islandPalmTrunkMesh = uploadSimpleMesh(islandData.palmTrunkMesh)
+        islandPalmFrondMesh = uploadSimpleMesh(islandData.palmFrondMesh)
+        islandParkTrunkMesh = uploadSimpleMesh(islandData.parkTreeTrunkMesh)
+        islandParkLeafMesh = uploadSimpleMesh(islandData.parkTreeLeafMesh)
+        islandUmbRedMesh = uploadSimpleMesh(islandData.umbrellaRedMesh)
+        islandUmbBlueMesh = uploadSimpleMesh(islandData.umbrellaBlueMesh)
+        islandUmbPoleMesh = uploadSimpleMesh(islandData.umbrellaPoleMesh)
+        islandLifeguardMesh = uploadSimpleMesh(islandData.lifeguardMesh)
+        islandRockMesh = uploadSimpleMesh(islandData.rockMesh)
+
         setupInstancedBoids()
         setupInstancedBollards()
         setupParticleBuffers()
@@ -469,7 +511,9 @@ class CityGlRenderer(
         uPlanarReflMap = GLES30.glGetUniformLocation(pbrProg, "uPlanarReflMap")
         uHasSsr = GLES30.glGetUniformLocation(pbrProg, "uHasSsr")
         uSsrColorMap = GLES30.glGetUniformLocation(pbrProg, "uSsrColorMap")
-        uIsWater = GLES30.glGetUniformLocation(pbrProg, "uIsWater")
+        uWaterMode = GLES30.glGetUniformLocation(pbrProg, "uWaterMode")
+        uIsFoliage = GLES30.glGetUniformLocation(pbrProg, "uIsFoliage")
+        uIsSand = GLES30.glGetUniformLocation(pbrProg, "uIsSand")
         uIsSunset = GLES30.glGetUniformLocation(pbrProg, "uIsSunset")
         uTime = GLES30.glGetUniformLocation(pbrProg, "uTime")
         uClipY = GLES30.glGetUniformLocation(pbrProg, "uClipY")
@@ -652,7 +696,7 @@ class CityGlRenderer(
         screenW = width.coerceAtLeast(1)
         screenH = height.coerceAtLeast(1)
         val aspect = screenW.toFloat() / screenH
-        Matrix.perspectiveM(projMatrix, 0, 64f, aspect, 0.15f, 620f)
+        Matrix.perspectiveM(projMatrix, 0, 64f, aspect, 0.15f, 1650f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -774,10 +818,10 @@ class CityGlRenderer(
         val nextY = playerY + velY * dt
         val gy = collision.queryGroundHeight(playerX, playerZ, playerY, WorldData.STEP_OFFSET)
         val wasAir = !isGrounded
-        if (gy.isFinite() && nextY <= gy && velY <= 0.1f) {
+        if (gy.isFinite() && nextY <= gy && velY <= 0.15f) {
             playerY = gy; velY = 0f; isGrounded = true
             if (wasAir) particles.emitFootstepDust(playerX, playerY, playerZ)
-        } else if (gy.isFinite() && isGrounded && (playerY - gy) in 0f..0.42f && velY <= 0f) {
+        } else if (gy.isFinite() && isGrounded && (playerY - gy) in 0f..0.55f && velY <= 0f) {
             playerY = gy; velY = -1.5f
         } else {
             playerY = nextY; isGrounded = false
@@ -827,14 +871,26 @@ class CityGlRenderer(
                 }
             }
 
-            // Bump pushback if stepping into moving traffic
+            // Vehicle-oriented bump pushback + wall resolution so player never gets shoved inside buildings
             val dx = playerX - x; val dz = playerZ - z
-            val pr = if (v.isAuto) 1.75f else 2.2f
-            if (abs(dx) < pr && abs(dz) < pr && playerY < 2.2f) {
-                val dist = sqrt(dx * dx + dz * dz).coerceAtLeast(0.01f)
-                val nx = dx / dist; val nz = dz / dist
-                playerX += nx * 1.5f; playerZ += nz * 1.5f
-                velX += nx * 6.5f; velZ += nz * 6.5f; velY = 3.2f
+            val halfLen = if (v.isAuto) 1.65f else 2.45f
+            val halfWid = if (v.isAuto) 1.05f else 1.25f
+            val ex = if (v.isXAxis) halfLen else halfWid
+            val ez = if (v.isXAxis) halfWid else halfLen
+            if (abs(dx) < ex + WorldData.PLAYER_RADIUS && abs(dz) < ez + WorldData.PLAYER_RADIUS && playerY < 2.2f) {
+                val pushX: Float
+                val pushZ: Float
+                if (v.isXAxis) {
+                    pushX = 0f
+                    pushZ = if (dz >= 0f) 1f else -1f
+                } else {
+                    pushX = if (dx >= 0f) 1f else -1f
+                    pushZ = 0f
+                }
+                val safe = collision.resolveWalls(playerX + pushX * 1.4f, playerY, playerZ + pushZ * 1.4f, WorldData.PLAYER_RADIUS, currentHeight)
+                playerX = safe.first; playerZ = safe.second
+                velX += pushX * 5.2f; velZ += pushZ * 5.2f
+                velY = 1.8f
                 isGrounded = false
                 audioManager.playJump()
             }
@@ -903,15 +959,15 @@ class CityGlRenderer(
         Matrix.multiplyMM(lightVp, 0, lightProj, 0, lightView, 0)
         renderShadowPass()
 
-        // 2. Planar Reflection FBO Pass (mirrored camera across river surface Y = -1.25f)
-        val waterY = -1.25f
+        // 2. Planar Reflection FBO Pass (mirrored camera across unified river & ocean surface Y = -1.20f)
+        val waterY = WorldData.WATER_LEVEL
         val mCamY = 2f * waterY - camY
         val mLookY = -lookY
         Matrix.setLookAtM(reflView, 0, camX, mCamY, camZ, camX + lookX, mCamY + mLookY, camZ + lookZ, 0f, 1f, 0f)
         Matrix.multiplyMM(reflVp, 0, projMatrix, 0, reflView, 0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, planarFbo)
         GLES30.glViewport(0, 0, reflW, reflH)
-        renderColorPass(preset, isSunset, camX, mCamY, camZ, lookX, mLookY, lookZ, reflVp, useShadow = 0, usePlanar = 0, useSsr = 0, useClip = 1, clipY = -1.35f, drawWater = false, drawFx = false)
+        renderColorPass(preset, isSunset, camX, mCamY, camZ, lookX, mLookY, lookZ, reflVp, useShadow = 0, usePlanar = 0, useSsr = 0, useClip = 1, clipY = WorldData.WATER_LEVEL - 0.12f, drawWater = false, drawFx = false)
 
         // 3. Screen-Space Reflection (SSR) Pre-Pass (captures live opaque world for glass/clearcoat reflections!)
         Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, camX + lookX, camY + lookY, camZ + lookZ, 0f, 1f, 0f)
@@ -951,6 +1007,14 @@ class CityGlRenderer(
             GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, humanTorsoMesh.ibo)
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, humanTorsoMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        }
+        // Cast shadows for ocean piers, lifeguard towers, umbrellas & coastal trees
+        GLES30.glUniformMatrix4fv(uLightMvp, 1, false, lightVp, 0)
+        for (sm in arrayOf(islandPierDeckMesh, islandLifeguardMesh, islandPalmTrunkMesh, islandPalmFrondMesh, islandParkTrunkMesh, islandParkLeafMesh, islandUmbRedMesh, islandUmbBlueMesh)) {
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sm.vbo)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, sm.ibo)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, sm.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
         }
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -1032,12 +1096,20 @@ class CityGlRenderer(
         GLES30.glEnableVertexAttribArray(2)
         GLES30.glUniformMatrix4fv(uModel, 1, false, identity, 0)
         GLES30.glUniformMatrix4fv(uMvp, 1, false, activeVp, 0)
-        GLES30.glUniform1i(uIsWater, 0)
+        GLES30.glUniform1i(uWaterMode, 0)
+        GLES30.glUniform1i(uIsFoliage, 0)
+        GLES30.glUniform1i(uIsSand, 0)
 
         for (p in gpuPrimitives) {
             if (p.isWater) continue
+            val isLeaf = p.meshName == "TreesAndFoliage" && p.mat.name.contains("Leaf", ignoreCase = true)
+            GLES30.glUniform1i(uIsFoliage, if (isLeaf) 1 else 0)
             drawGlbPrim(p, preset.emissiveBoost)
         }
+        GLES30.glUniform1i(uIsFoliage, 0)
+
+        // Expanded Coastal Island, Golden Sandy Beaches, Coastal Ring Road, Ocean Piers & Props
+        drawIslandWorld(activeVp)
 
         // Detailed Sports Cars & Auto-Rickshaws
         drawDetailedTraffic(activeVp, preset.emissiveBoost)
@@ -1045,11 +1117,11 @@ class CityGlRenderer(
         // Articulated NPC Pedestrians
         drawNpcCharacters(activeVp)
 
-        // Visible Articulated Player Character in 3P mode!
+        // Visible Articulated Player Character in 3P mode (fixed 180f - yawDeg rotation!)
         if (input.isThirdPerson && drawFx) {
             drawHumanCharacter(
                 activeVp, playerX, playerY, playerZ,
-                yawDeg + 180f, playerWalkPhase, isCrouching,
+                180f - yawDeg, playerWalkPhase, isCrouching,
                 shirt = floatArrayOf(0.96f, 0.96f, 0.98f), // Velocity white/orange racing jacket
                 pants = floatArrayOf(0.11f, 0.14f, 0.20f),
                 skin = floatArrayOf(0.86f, 0.67f, 0.52f),
@@ -1058,18 +1130,31 @@ class CityGlRenderer(
             )
         }
 
-        // Glowing City Orbs
+        // Glowing City & Pier Orbs
         drawCollectibleOrbs(activeVp, preset.emissiveBoost)
 
-        // Water (with real Planar Reflection FBO!)
+        // Water Pass: River/Fountain (uWaterMode=1) + Endless Surrounding Ocean (uWaterMode=2)
         if (drawWater) {
             GLES30.glEnable(GLES30.GL_BLEND)
             GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
             GLES30.glDepthMask(false)
             GLES30.glUniformMatrix4fv(uModel, 1, false, identity, 0)
             GLES30.glUniformMatrix4fv(uMvp, 1, false, activeVp, 0)
-            GLES30.glUniform1i(uIsWater, 1)
+            GLES30.glUniform1i(uIsFoliage, 0)
+            GLES30.glUniform1i(uIsSand, 0)
+
+            // 1. River & Central Park Fountain water
+            GLES30.glUniform1i(uWaterMode, 1)
             for (p in gpuPrimitives) { if (p.isWater) drawGlbPrim(p, preset.emissiveBoost) }
+
+            // 2. Endless Surrounding Ocean with waves, turquoise depth tint, white surf foam & sunset sun-path
+            GLES30.glDisableVertexAttribArray(2)
+            GLES30.glUniform1i(uUseTex, 0)
+            GLES30.glUniform1i(uWaterMode, 2)
+            drawSimpleMesh(islandOceanMesh, 0.08f, 0.52f, 0.68f, 0.94f, 0f, 0f, 0f, 0.25f, 0.08f)
+            GLES30.glEnableVertexAttribArray(2)
+
+            GLES30.glUniform1i(uWaterMode, 0)
             GLES30.glDepthMask(true)
             GLES30.glDisable(GLES30.GL_BLEND)
         }
@@ -1107,10 +1192,52 @@ class CityGlRenderer(
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
     }
 
+    private fun drawIslandWorld(activeVp: FloatArray) {
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glUniform1i(uUseTex, 0)
+        GLES30.glUniform1i(uWaterMode, 0)
+        GLES30.glUniformMatrix4fv(uModel, 1, false, identity, 0)
+        GLES30.glUniformMatrix4fv(uMvp, 1, false, activeVp, 0)
+
+        // Greenbelt park expansion & river concrete embankment walls
+        drawSimpleMesh(islandOuterLandMesh, 0.24f, 0.44f, 0.24f, 1f, 0f, 0f, 0f, 0.0f, 0.88f)
+        drawSimpleMesh(islandRiverbankMesh, 0.52f, 0.54f, 0.56f, 1f, 0f, 0f, 0f, 0.05f, 0.82f)
+
+        // Golden sandy sloping beaches with wet-sand shoreline darkening & glossy sheen
+        GLES30.glUniform1i(uIsSand, 1)
+        drawSimpleMesh(islandBeachSandMesh, 0.84f, 0.72f, 0.49f, 1f, 0f, 0f, 0f, 0.0f, 0.88f)
+        GLES30.glUniform1i(uIsSand, 0)
+
+        // Coastal ring road, river bridges & lane markings
+        drawSimpleMesh(islandCoastalRoadMesh, 0.20f, 0.22f, 0.25f, 1f, 0f, 0f, 0f, 0.04f, 0.80f)
+        drawSimpleMesh(islandCoastalStripeMesh, 0.90f, 0.84f, 0.56f, 1f, 0f, 0f, 0f, 0.05f, 0.65f)
+
+        // 4 Wooden Ocean Piers (decks, rails & pilings)
+        drawSimpleMesh(islandPierDeckMesh, 0.52f, 0.36f, 0.22f, 1f, 0f, 0f, 0f, 0.02f, 0.84f)
+        drawSimpleMesh(islandPierRailMesh, 0.36f, 0.25f, 0.16f, 1f, 0f, 0f, 0f, 0.02f, 0.88f)
+
+        // Palms & coastal broad-leaf trees (swaying sunlit foliage!)
+        drawSimpleMesh(islandPalmTrunkMesh, 0.44f, 0.32f, 0.22f, 1f, 0f, 0f, 0f, 0.0f, 0.90f)
+        drawSimpleMesh(islandParkTrunkMesh, 0.36f, 0.24f, 0.16f, 1f, 0f, 0f, 0f, 0.0f, 0.90f)
+        GLES30.glUniform1i(uIsFoliage, 1)
+        drawSimpleMesh(islandPalmFrondMesh, 0.22f, 0.52f, 0.22f, 1f, 0f, 0f, 0f, 0.0f, 0.72f)
+        drawSimpleMesh(islandParkLeafMesh, 0.19f, 0.46f, 0.22f, 1f, 0f, 0f, 0f, 0.0f, 0.76f)
+        GLES30.glUniform1i(uIsFoliage, 0)
+
+        // Beach umbrellas, lifeguard watchtowers & coastal rocks
+        drawSimpleMesh(islandUmbPoleMesh, 0.78f, 0.80f, 0.84f, 1f, 0f, 0f, 0f, 0.65f, 0.35f)
+        drawSimpleMesh(islandUmbRedMesh, 0.92f, 0.28f, 0.22f, 1f, 0f, 0f, 0f, 0.0f, 0.74f)
+        drawSimpleMesh(islandUmbBlueMesh, 0.14f, 0.58f, 0.86f, 1f, 0f, 0f, 0f, 0.0f, 0.74f)
+        drawSimpleMesh(islandLifeguardMesh, 0.92f, 0.88f, 0.80f, 1f, 0f, 0f, 0f, 0.04f, 0.78f)
+        drawSimpleMesh(islandRockMesh, 0.46f, 0.45f, 0.43f, 1f, 0f, 0f, 0f, 0.02f, 0.90f)
+
+        GLES30.glEnableVertexAttribArray(2)
+    }
+
     private fun drawDetailedTraffic(activeVp: FloatArray, emissiveBoost: Float) {
         GLES30.glDisableVertexAttribArray(2)
         GLES30.glUniform1i(uUseTex, 0)
-        GLES30.glUniform1i(uIsWater, 0)
+        GLES30.glUniform1i(uWaterMode, 0)
         val hGlow = 0.85f + emissiveBoost * 1.15f
         val tGlow = 0.70f + emissiveBoost * 0.95f
 
@@ -1181,9 +1308,15 @@ class CityGlRenderer(
     private fun drawNpcCharacters(activeVp: FloatArray) {
         GLES30.glDisableVertexAttribArray(2)
         GLES30.glUniform1i(uUseTex, 0)
-        GLES30.glUniform1i(uIsWater, 0)
+        GLES30.glUniform1i(uWaterMode, 0)
         for (a in npcs.agents) {
-            drawHumanCharacter(activeVp, a.x, 0.02f, a.z, a.yawDeg, a.walkPhase, false, a.shirtColor, a.pantsColor, a.skinColor, a.capColor, false)
+            val pierY = WorldData.pierHeightAt(a.x, a.z)
+            val npcY = pierY ?: if (WorldData.beachDistance(a.x, a.z) > 0f) {
+                WorldData.outerTerrainHeight(a.x, a.z) + 0.02f
+            } else {
+                0.02f
+            }
+            drawHumanCharacter(activeVp, a.x, npcY, a.z, a.yawDeg, a.walkPhase, false, a.shirtColor, a.pantsColor, a.skinColor, a.capColor, false)
         }
         GLES30.glEnableVertexAttribArray(2)
     }
@@ -1232,7 +1365,7 @@ class CityGlRenderer(
     private fun drawCollectibleOrbs(activeVp: FloatArray, emissiveBoost: Float) {
         GLES30.glDisableVertexAttribArray(2)
         GLES30.glUniform1i(uUseTex, 0)
-        GLES30.glUniform1i(uIsWater, 0)
+        GLES30.glUniform1i(uWaterMode, 0)
         val pulse = 0.85f + 0.30f * sin(simTime * 4.4f) + emissiveBoost * 0.18f
 
         for (i in WorldData.COLLECTIBLE_ORBS.indices) {

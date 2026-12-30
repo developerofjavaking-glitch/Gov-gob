@@ -31,6 +31,8 @@ object ShaderLibrary {
         uniform mat4 uModel;
         uniform mat4 uLightVp;
         uniform mat4 uReflVp;
+        uniform int uIsFoliage;
+        uniform float uTime;
 
         out vec3 vWorldPos;
         out vec3 vNormal;
@@ -41,12 +43,22 @@ object ShaderLibrary {
 
         void main() {
             vec4 wp = uModel * vec4(aPos, 1.0);
+            vec4 localPos = vec4(aPos, 1.0);
+            if (uIsFoliage == 1) {
+                float swayAmt = clamp((wp.y - 1.6) * 0.16, 0.0, 1.0) * 0.16;
+                float swayX = sin(uTime * 1.45 + wp.x * 0.22 + wp.z * 0.18) * swayAmt;
+                float swayZ = cos(uTime * 1.25 + wp.z * 0.25 - wp.x * 0.15) * swayAmt * 0.7;
+                wp.x += swayX;
+                wp.z += swayZ;
+                localPos.x += swayX;
+                localPos.z += swayZ;
+            }
             vWorldPos = wp.xyz;
             vNormal = normalize(mat3(uModel) * aNorm);
             vUv = aUv;
             vShadowCoord = uLightVp * wp;
             vReflCoord = uReflVp * wp;
-            vec4 cp = uMvp * vec4(aPos, 1.0);
+            vec4 cp = uMvp * localPos;
             vClipPos = cp;
             gl_Position = cp;
         }
@@ -85,7 +97,9 @@ object ShaderLibrary {
         uniform int uHasSsr;
         uniform sampler2D uSsrColorMap;
 
-        uniform int uIsWater;
+        uniform int uWaterMode; // 0=solid, 1=river/fountain, 2=endless ocean
+        uniform int uIsFoliage;
+        uniform int uIsSand;
         uniform int uIsSunset;
         uniform float uTime;
         uniform float uClipY;
@@ -95,7 +109,6 @@ object ShaderLibrary {
 
         const float PI = 3.14159265359;
 
-        // Lightweight procedural hash/noise for PBR micro-normal, roughness & AO maps
         float hash21(vec2 p) {
             p = fract(p * vec2(123.34, 456.21));
             p += dot(p, p + 45.32);
@@ -111,6 +124,16 @@ object ShaderLibrary {
             float c = hash21(i + vec2(0.0, 1.0));
             float d = hash21(i + vec2(1.0, 1.0));
             return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        // Matches WorldData.beachDistance(x, z): 0 at inner beach, 54 at ocean waterline (-1.20m)
+        float islandBeachDist(vec2 xz) {
+            float inner = 176.0;
+            float cornerR = 56.0;
+            vec2 d = abs(xz) - vec2(inner);
+            float outside = length(max(d, vec2(0.0)));
+            float inside = min(max(d.x, d.y), 0.0);
+            return outside + inside - cornerR;
         }
 
         float distributionGGX(vec3 N, vec3 H, float roughness) {
@@ -143,7 +166,7 @@ object ShaderLibrary {
             for (int x = -1; x <= 1; x++) {
                 for (int y = -1; y <= 1; y++) {
                     float pcfDepth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel).r;
-                    shadow += (proj.z - bias > pcfDepth) ? 0.35 : 1.0;
+                    shadow += (proj.z - bias > pcfDepth) ? 0.38 : 1.0;
                 }
             }
             return shadow / 9.0;
@@ -162,36 +185,115 @@ object ShaderLibrary {
 
             vec3 N = normalize(vNormal);
             vec3 V = normalize(uCamPos - vWorldPos);
-            if (dot(N, V) < 0.0) N = -N;
+            if (uIsFoliage == 0 && uWaterMode == 0 && dot(N, V) < 0.0) {
+                N = -N;
+            }
 
-            // Procedural PBR micro-surface detail (normal bump + roughness variation + subtle ground AO)
             float rough = clamp(uRoughness, 0.06, 0.98);
             float metal = clamp(uMetallic, 0.0, 1.0);
+            vec3 L = normalize(uSunDir);
+
+            // ── Special Mode: Surrounding Endless Ocean (Waves + Depth Tint + White Surf Foam + Sun Path) ──
+            if (uWaterMode == 2) {
+                float d = islandBeachDist(vWorldPos.xz);
+                // Fade out inside dry inner island except river mouth channel X ∈ [41, 83]
+                bool inRiverMouth = (vWorldPos.x > 40.5 && vWorldPos.x < 83.5 && abs(vWorldPos.z) > 159.0);
+                float shoreMask = inRiverMouth ? 1.0 : smoothstep(49.0, 56.0, d);
+                if (shoreMask <= 0.01) discard;
+
+                // Multi-frequency animated rolling ocean waves
+                vec2 p = vWorldPos.xz;
+                float w1 = sin(p.x * 0.14 + uTime * 1.15 + p.y * 0.06) * 0.075;
+                float w2 = cos(p.y * 0.17 - uTime * 1.05 - p.x * 0.05) * 0.065;
+                float w3 = sin((p.x + p.y) * 0.34 + uTime * 2.1) * 0.032;
+                float w4 = cos((p.x - p.y) * 0.42 - uTime * 1.8) * 0.026;
+                N = normalize(vec3(w1 + w3, 1.0, w2 + w4));
+                vec3 H = normalize(V + L);
+                float NdotV = max(dot(N, V), 0.001);
+
+                // Turquoise shallow water -> rich deep ocean sapphire gradient
+                float depthT = inRiverMouth ? 0.25 : smoothstep(52.0, 138.0, d);
+                vec3 shallowCol = mix(vec3(0.08, 0.62, 0.68), vec3(0.18, 0.46, 0.56), float(uIsSunset) * 0.65);
+                vec3 deepCol = (uIsSunset == 1) ? vec3(0.04, 0.13, 0.28) : vec3(0.02, 0.14, 0.36);
+                vec3 oceanCol = mix(shallowCol, deepCol, depthT);
+
+                // Scale brightness by sky ambiance for Night mode
+                float lightScale = clamp(uSunIntensity * 0.55 + length(uAmbientSky) * 0.48, 0.22, 1.35);
+                oceanCol *= lightScale;
+
+                // Animated planar reflection from city/sky + crisp horizon fresnel
+                vec3 reflCol = mix(uFogColor, uAmbientSky * 1.25, 0.45);
+                if (uHasPlanarRefl == 1) {
+                    vec2 ruv = (vReflCoord.xy / max(vReflCoord.w, 0.0001)) * 0.5 + 0.5;
+                    ruv += vec2(w1 + w3, w2 + w4) * 0.22;
+                    ruv = clamp(ruv, 0.01, 0.99);
+                    reflCol = mix(reflCol, texture(uPlanarReflMap, ruv).rgb, 0.65);
+                }
+                float fOcean = fresnelSchlick(NdotV, vec3(0.05)).r;
+                oceanCol = mix(oceanCol, reflCol, clamp(fOcean * 0.88 + 0.14, 0.14, 0.86));
+
+                // Shimmering sunset / sunlight path across ocean ripples
+                float specBroad = pow(max(dot(N, H), 0.0), 48.0) * 0.85;
+                float specTight = pow(max(dot(N, H), 0.0), 320.0) * 2.4;
+                oceanCol += uSunColor * (specBroad + specTight) * uSunIntensity;
+
+                // Rolling white shoreline surf foam lapping onto all 4 beaches!
+                if (!inRiverMouth && d < 72.0) {
+                    float waveBeat = sin(d * 0.62 - uTime * 2.15 + valueNoise(p * 0.14) * 3.8);
+                    float surf1 = smoothstep(0.60, 0.94, waveBeat) * (1.0 - smoothstep(53.0, 72.0, d));
+                    float shoreEdge = (1.0 - smoothstep(51.0, 57.5, d)) * 0.95;
+                    float foam = clamp(max(surf1 * 0.72, shoreEdge), 0.0, 1.0);
+                    vec3 foamCol = mix(vec3(0.95, 0.97, 1.0), uSunColor, float(uIsSunset) * 0.28) * clamp(lightScale + 0.15, 0.35, 1.15);
+                    oceanCol = mix(oceanCol, foamCol, foam * 0.82);
+                }
+
+                // Distance horizon fog + gentle shore transparency
+                float dist = length(uCamPos - vWorldPos);
+                float fArg = dist * (uFogDensity * 0.78);
+                float fogFactor = clamp(exp(-(fArg * fArg)), 0.0, 1.0);
+                oceanCol = mix(uFogColor, oceanCol, fogFactor);
+                oceanCol = (oceanCol * (2.51 * oceanCol + 0.03)) / (oceanCol * (2.43 * oceanCol + 0.59) + 0.14);
+                fragColor = vec4(clamp(oceanCol, 0.0, 1.0), clamp(shoreMask * 0.94, 0.0, 0.96));
+                return;
+            }
+
+            // Procedural PBR micro-surface detail (tangent-aligned bump fix!)
             vec2 detailCoord = (abs(N.y) > 0.65) ? vWorldPos.xz * 0.65 : (vWorldPos.xy + vWorldPos.zy) * 0.55;
             float n0 = valueNoise(detailCoord * 2.2);
             float n1 = valueNoise(detailCoord * 2.2 + vec2(0.18, 0.0));
             float n2 = valueNoise(detailCoord * 2.2 + vec2(0.0, 0.18));
 
-            if (uIsWater == 1) {
+            if (uWaterMode == 1) {
                 float w1 = sin(vWorldPos.x * 0.52 + uTime * 2.2) * 0.08 + sin(vWorldPos.z * 0.78 - uTime * 1.9) * 0.05;
                 float w2 = cos(vWorldPos.z * 0.62 - uTime * 1.8) * 0.08 + cos(vWorldPos.x * 0.88 + uTime * 2.4) * 0.04;
                 N = normalize(vec3(w1, 1.0, w2));
                 rough = 0.09;
                 metal = 0.35;
-            } else if (metal < 0.5) {
-                float bumpStr = mix(0.18, 0.04, 1.0 - rough);
-                N = normalize(N + vec3((n1 - n0) * bumpStr, 0.0, (n2 - n0) * bumpStr));
+            } else if (uIsSand == 1) {
+                // Warm grainy golden sand with glossy darker wet-sand shoreline near Y = -1.20m
+                float sandGrain = valueNoise(vWorldPos.xz * 1.45) * 0.10 - 0.05;
+                albedo = clamp(albedo + vec3(sandGrain, sandGrain * 0.85, sandGrain * 0.5), 0.0, 1.0);
+                float wet = 1.0 - smoothstep(-1.35, -0.35, vWorldPos.y);
+                albedo = mix(albedo, albedo * vec3(0.56, 0.52, 0.48), wet);
+                rough = mix(0.88, 0.22, wet);
+                N = normalize(N + vec3((n1 - n0) * 0.08, 0.0, (n2 - n0) * 0.08));
+            } else if (uIsFoliage == 0 && metal < 0.5) {
+                float bumpStr = mix(0.14, 0.03, 1.0 - rough);
+                if (abs(N.y) > 0.65) {
+                    N = normalize(N + vec3((n1 - n0) * bumpStr, 0.0, (n2 - n0) * bumpStr));
+                } else {
+                    N = normalize(N + vec3((n1 - n0) * bumpStr * N.z, (n2 - n0) * bumpStr, -(n1 - n0) * bumpStr * N.x));
+                }
                 rough = clamp(rough + (n0 - 0.5) * 0.16, 0.08, 0.98);
             }
 
             // Soft ground-contact Ambient Occlusion
-            float ao = clamp(mix(0.72, 1.0, smoothstep(0.0, 2.8, vWorldPos.y)) * (0.88 + 0.12 * n0), 0.55, 1.0);
-            if (uIsWater == 1) ao = 1.0;
+            float ao = (uWaterMode == 1 || uIsFoliage == 1) ? 1.0 : clamp(mix(0.76, 1.0, smoothstep(-1.2, 2.4, vWorldPos.y)) * (0.88 + 0.12 * n0), 0.60, 1.0);
 
-            vec3 L = normalize(uSunDir);
             vec3 H = normalize(V + L);
-            float NdotL = max(dot(N, L), 0.0);
-            float NdotV = max(dot(N, V), 0.001);
+            float rawNdotL = dot(N, L);
+            float NdotL = (uIsFoliage == 1) ? clamp(rawNdotL * 0.65 + 0.42, 0.18, 1.0) : max(rawNdotL, 0.0);
+            float NdotV = max(abs(dot(N, V)), 0.001);
 
             // Cook-Torrance BRDF
             vec3 F0 = mix(vec3(0.04), albedo, metal);
@@ -203,16 +305,23 @@ object ShaderLibrary {
 
             float shadow = computeShadow(vShadowCoord, NdotL);
             vec3 radiance = uSunColor * uSunIntensity;
-            vec3 direct = (kD * albedo / PI + specBrdf) * radiance * NdotL * shadow;
+            vec3 direct = (kD * albedo / PI + specBrdf * (uIsFoliage == 1 ? 0.18 : 1.0)) * radiance * NdotL * shadow;
+
+            // Warm sunlit translucency for tree canopies & palm fronds
+            vec3 sss = vec3(0.0);
+            if (uIsFoliage == 1) {
+                float backLit = pow(clamp(dot(V, -L), 0.0, 1.0), 2.5);
+                sss = albedo * uSunColor * backLit * 0.34 * uSunIntensity;
+            }
 
             // Hemisphere IBL ambient
             float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi) * albedo * ao * (1.0 - metal * 0.45);
 
-            // Planar Water Reflection (River & Fountain mirror pass!)
+            // Planar Water Reflection (River & Fountain mirror pass)
             vec3 reflColor = vec3(0.0);
             float reflWeight = 0.0;
-            if (uIsWater == 1 && uHasPlanarRefl == 1) {
+            if (uWaterMode == 1 && uHasPlanarRefl == 1) {
                 vec2 ruv = (vReflCoord.xy / max(vReflCoord.w, 0.0001)) * 0.5 + 0.5;
                 ruv.x += sin(vWorldPos.z * 0.7 + uTime * 2.1) * 0.014;
                 ruv.y += cos(vWorldPos.x * 0.6 - uTime * 1.9) * 0.014;
@@ -221,7 +330,6 @@ object ShaderLibrary {
                 float fWater = fresnelSchlick(NdotV, vec3(0.08)).r;
                 reflWeight = clamp(fWater * 0.92 + 0.28, 0.28, 0.92);
             } else if (uHasSsr == 1 && (metal > 0.45 || rough < 0.30)) {
-                // Screen-Space Reflection (SSR) for glass towers, glossy cars & sunset sheen
                 vec2 suv = (vClipPos.xy / max(vClipPos.w, 0.0001)) * 0.5 + 0.5;
                 vec3 R = reflect(-V, N);
                 vec2 stepUv = vec2(R.x * 0.05, abs(R.y) * 0.06 + 0.015);
@@ -236,18 +344,15 @@ object ShaderLibrary {
                 reflWeight = fEnv.r * 0.42;
             }
 
-            // Extra warm sunset rim reflection on glossy roofs/roads
-            float sunsetWet = (uIsSunset == 1 && abs(N.y) > 0.75) ? (0.14 * pow(1.0 - NdotV, 2.0)) : 0.0;
-            vec3 color = ambient + direct + uEmissive;
+            float sunsetWet = (uIsSunset == 1 && abs(N.y) > 0.75 && uIsFoliage == 0) ? (0.14 * pow(1.0 - NdotV, 2.0)) : 0.0;
+            vec3 color = ambient + direct + sss + uEmissive;
             color = mix(color, reflColor, reflWeight) + uSunColor * sunsetWet * (0.4 + 0.6 * n0);
 
-            // Distance exponential-squared fog
             float dist = length(uCamPos - vWorldPos);
             float fArg = dist * uFogDensity;
             float fogFactor = clamp(exp(-(fArg * fArg)), 0.0, 1.0);
             color = mix(uFogColor, color, fogFactor);
 
-            // Subtle ACES-inspired filmic highlight tone map
             color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
             fragColor = vec4(clamp(color, 0.0, 1.0), alpha);
         }
