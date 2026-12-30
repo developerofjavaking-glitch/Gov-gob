@@ -1,0 +1,68 @@
+name: Build Explorer Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  UNITY_VERSION: 2022.3.40f1
+  APP_NAME: Explorer
+  PACKAGE_NAME: com.explorer.xnxxmnxx.bd
+
+jobs:
+  build-android-apk:
+    name: Build Android APK (Explorer)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Free Disk Space (Optional Safety)
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          df -h
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-Android-
+
+      - name: Build Android APK with GameCI
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: ${{ env.UNITY_VERSION }}
+          targetPlatform: Android
+          androidExportType: androidPackage
+          buildMethod: CityOpenWorld.EditorTools.CityProjectSetupWizard.BuildAndroidAPK
+          buildsPath: Builds
+          buildName: Explorer
+
+      - name: Locate Built APK
+        id: find_apk
+        run: |
+          ls -la Builds/Android || ls -la Builds || true
+          APK=$(find Builds -name "*.apk" | head -n 1)
+          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          echo "Found APK: $APK"
+
+      - name: Upload Explorer APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Explorer-Android-APK
+          path: Builds/**/*.apk
+          retention-days: 30
