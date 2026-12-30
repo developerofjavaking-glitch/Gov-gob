@@ -682,7 +682,7 @@ fun PauseMenuOverlay(
                             fontSize = 13.sp
                         )
                         Text(
-                            text = String.format("%.2f", settings.lookSensitivity),
+                            text = String.format(java.util.Locale.US, "%.2f", settings.lookSensitivity),
                             color = ExplorerCyan,
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 12.sp

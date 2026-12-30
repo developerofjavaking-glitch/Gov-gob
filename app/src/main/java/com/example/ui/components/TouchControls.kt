@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ fun VirtualJoystick(
     val radiusPx = with(density) { (size * 0.5f).toPx() }
     val handleRangePx = radiusPx * 0.64f
 
+    val currentOnDirectionChanged by rememberUpdatedState(onDirectionChanged)
     var handleOffset by remember { mutableStateOf(Offset.Zero) }
     var isActive by remember { mutableStateOf(false) }
 
@@ -58,46 +60,55 @@ fun VirtualJoystick(
             .size(size)
             .testTag("virtual_joystick")
             .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val pointerId: PointerId = down.id
-                    isActive = true
+                try {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val pointerId: PointerId = down.id
+                        isActive = true
 
-                    fun update(pos: Offset) {
-                        val center = Offset(radiusPx, radiusPx)
-                        val delta = pos - center
-                        val dist = sqrt(delta.x * delta.x + delta.y * delta.y)
-                        val normX = if (dist > 0.001f) (delta.x / radiusPx).coerceIn(-1f, 1f) else 0f
-                        val normY = if (dist > 0.001f) (delta.y / radiusPx).coerceIn(-1f, 1f) else 0f
-                        val mag = sqrt(normX * normX + normY * normY)
-                        val clampedX = if (mag > 1f) normX / mag else normX
-                        val clampedY = if (mag > 1f) normY / mag else normY
+                        fun update(pos: Offset) {
+                            val center = Offset(radiusPx, radiusPx)
+                            val delta = pos - center
+                            val dist = sqrt(delta.x * delta.x + delta.y * delta.y)
+                            val normX = if (dist > 0.001f) (delta.x / radiusPx).coerceIn(-1f, 1f) else 0f
+                            val normY = if (dist > 0.001f) (delta.y / radiusPx).coerceIn(-1f, 1f) else 0f
+                            val mag = sqrt(normX * normX + normY * normY)
+                            val clampedX = if (mag > 1f) normX / mag else normX
+                            val clampedY = if (mag > 1f) normY / mag else normY
 
-                        handleOffset = Offset(clampedX * handleRangePx, clampedY * handleRangePx)
-                        if (mag < deadZone) {
-                            onDirectionChanged(0f, 0f)
-                        } else {
-                            // Invert Y so dragging UP on screen moves forward (+Y)
-                            onDirectionChanged(clampedX, -clampedY)
+                            handleOffset = Offset(clampedX * handleRangePx, clampedY * handleRangePx)
+                            if (mag < deadZone) {
+                                currentOnDirectionChanged(0f, 0f)
+                            } else {
+                                // Invert Y so dragging UP on screen moves forward (+Y)
+                                currentOnDirectionChanged(clampedX, -clampedY)
+                            }
+                        }
+
+                        try {
+                            update(down.position)
+                            down.consume()
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                update(change.position)
+                                change.consume()
+                            }
+                        } finally {
+                            isActive = false
+                            handleOffset = Offset.Zero
+                            currentOnDirectionChanged(0f, 0f)
                         }
                     }
-
-                    update(down.position)
-                    down.consume()
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
-                        }
-                        update(change.position)
-                        change.consume()
-                    }
+                } finally {
                     isActive = false
                     handleOffset = Offset.Zero
-                    onDirectionChanged(0f, 0f)
+                    currentOnDirectionChanged(0f, 0f)
                 }
             }
     ) {
@@ -151,6 +162,7 @@ fun TouchLookPad(
     onLookDelta: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val currentOnLookDelta by rememberUpdatedState(onLookDelta)
     Box(
         modifier = modifier
             .testTag("touch_look_pad")
@@ -167,7 +179,7 @@ fun TouchLookPad(
                         if (!change.isConsumed) {
                             val delta = change.position - lastPos
                             lastPos = change.position
-                            onLookDelta(delta.x, delta.y)
+                            currentOnLookDelta(delta.x, delta.y)
                             change.consume()
                         } else {
                             lastPos = change.position
@@ -194,6 +206,8 @@ fun ActionCircleButton(
     onUp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val currentOnDown by rememberUpdatedState(onDown)
+    val currentOnUp by rememberUpdatedState(onUp)
     var isPressed by remember { mutableStateOf(false) }
     val fill = if (isPressed || isActive) activeColor else bgColor
 
@@ -215,18 +229,21 @@ fun ActionCircleButton(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pointerId = down.id
                     isPressed = true
-                    onDown()
-                    down.consume()
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
+                    currentOnDown()
+                    try {
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
                         }
+                    } finally {
+                        isPressed = false
+                        currentOnUp?.invoke()
                     }
-                    isPressed = false
-                    onUp?.invoke()
                 }
             }
     ) {

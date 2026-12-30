@@ -63,6 +63,24 @@ class CityGlSurfaceView(
         }
     }
 
+    override fun onPause() {
+        clearKeyboardState()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (!hasWindowFocus) clearKeyboardState()
+        super.onWindowFocusChanged(hasWindowFocus)
+    }
+
+    private fun clearKeyboardState() {
+        input.kbForward.set(false)
+        input.kbBack.set(false)
+        input.kbLeft.set(false)
+        input.kbRight.set(false)
+        input.kbSprint.set(false)
+    }
+
     /**
      * Picks the best available OpenGL ES 3.0 EGLConfig:
      * prefers RGBA8888 + Depth 24, falling back cleanly to RGBA8888 + Depth 16,

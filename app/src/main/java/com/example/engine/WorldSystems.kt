@@ -263,6 +263,7 @@ class ParticleSystem(val maxParticles: Int = 260) {
     private val vel = FloatArray(maxParticles * 3)
     private val life = FloatArray(maxParticles)
     private val maxLife = FloatArray(maxParticles)
+    private val hasGravity = BooleanArray(maxParticles)
     private var cursor = 0
     private val rng = Random(77)
 
@@ -273,7 +274,8 @@ class ParticleSystem(val maxParticles: Int = 260) {
         x: Float, y: Float, z: Float,
         vx: Float, vy: Float, vz: Float,
         r: Float, g: Float, b: Float, a: Float,
-        pSize: Float, lifetime: Float
+        pSize: Float, lifetime: Float,
+        applyGravity: Boolean = false
     ) {
         val i = cursor
         cursor = (cursor + 1) % maxParticles
@@ -285,6 +287,7 @@ class ParticleSystem(val maxParticles: Int = 260) {
         size[i] = pSize
         life[i] = lifetime
         maxLife[i] = lifetime
+        hasGravity[i] = applyGravity
     }
 
     fun emitFootstepDust(x: Float, y: Float, z: Float) {
@@ -342,7 +345,8 @@ class ParticleSystem(val maxParticles: Int = 260) {
                 cos(a) * rSpd, 2.6f + rng.nextFloat() * 1.8f, sin(a) * rSpd,
                 0.76f, 0.92f, 1.0f, 0.65f,
                 14f + rng.nextFloat() * 10f,
-                1.1f + rng.nextFloat() * 0.45f
+                1.1f + rng.nextFloat() * 0.45f,
+                applyGravity = true
             )
         }
 
@@ -374,8 +378,8 @@ class ParticleSystem(val maxParticles: Int = 260) {
             }
             val p3 = i * 3
             val c4 = i * 4
-            // Gravity on fountain drops
-            if (col[c4 + 2] > 0.95f && col[c4] < 0.82f) {
+            // Gravity only on particles flagged as falling drops (e.g., fountain spray)
+            if (hasGravity[i]) {
                 vel[p3 + 1] -= 5.8f * dt
             }
             pos[p3] += vel[p3] * dt

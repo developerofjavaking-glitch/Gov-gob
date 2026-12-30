@@ -45,6 +45,7 @@ class WorldCollision(scene: GlbCityScene) {
     private val floorGrid = Array(gridCount * gridCount) { mutableListOf<FloorTri>() }
     private val wallGrid = Array(gridCount * gridCount) { mutableListOf<WallSeg>() }
     private val trunkGrid = Array(gridCount * gridCount) { mutableListOf<TrunkCollider>() }
+    private var extraTrunksRegistered = false
 
     val minimapRects: List<MinimapRect>
 
@@ -119,6 +120,7 @@ class WorldCollision(scene: GlbCityScene) {
                 val i1 = idx[t + 1] * 3
                 val i2 = idx[t + 2] * 3
                 t += 3
+                if (i0 < 0 || i1 < 0 || i2 < 0 || i0 + 2 >= pos.size || i1 + 2 >= pos.size || i2 + 2 >= pos.size) continue
 
                 val x0 = pos[i0]; val y0 = pos[i0 + 1]; val z0 = pos[i0 + 2]
                 val x1 = pos[i1]; val y1 = pos[i1 + 1]; val z1 = pos[i1 + 2]
@@ -230,6 +232,13 @@ class WorldCollision(scene: GlbCityScene) {
     }
 
     fun addTrunkColliders(list: List<TrunkCollider>) {
+        for (tc in list) addTrunkCollider(tc)
+    }
+
+    /** Idempotently registers procedural island colliders so GL surface recreation never duplicates them. */
+    fun setExtraTrunkColliders(list: List<TrunkCollider>) {
+        if (extraTrunksRegistered) return
+        extraTrunksRegistered = true
         for (tc in list) addTrunkCollider(tc)
     }
 

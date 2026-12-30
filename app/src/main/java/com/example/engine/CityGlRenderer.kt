@@ -8,6 +8,7 @@ import android.opengl.Matrix
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import java.nio.ShortBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
@@ -99,12 +100,13 @@ private class GpuPrim(
     val vbo: Int,
     val ibo: Int,
     val indexCount: Int,
+    val indexType: Int,
     val mat: GlbMaterial,
     val glTextureId: Int,
     val isWater: Boolean
 )
 
-private class GpuSimpleMesh(val vbo: Int, val ibo: Int, val indexCount: Int)
+private class GpuSimpleMesh(val vbo: Int, val ibo: Int, val indexCount: Int, val indexType: Int)
 
 private class VehicleAgent(
     val isXAxis: Boolean,
@@ -155,6 +157,9 @@ class CityGlRenderer(
     private var ssrFbo = 0
     private var ssrTex = 0
     private var ssrDepthRb = 0
+    private var hasShadowFbo = false
+    private var hasPlanarFbo = false
+    private var hasSsrFbo = false
 
     private var screenW = 1280
     private var screenH = 720
@@ -251,8 +256,8 @@ class CityGlRenderer(
     private lateinit var islandRockMesh: GpuSimpleMesh
 
     // Hardware Instancing VAOs / Buffers
-    private var boidVao = 0; private var boidIndexCount = 0; private var boidInstPosVbo = 0; private var boidInstYawVbo = 0; private var boidInstColVbo = 0
-    private var bollardVao = 0; private var bollardIndexCount = 0; private var bollardCount = 0
+    private var boidVao = 0; private var boidIndexCount = 0; private var boidIndexType = GLES30.GL_UNSIGNED_SHORT; private var boidInstPosVbo = 0; private var boidInstYawVbo = 0; private var boidInstColVbo = 0
+    private var bollardVao = 0; private var bollardIndexCount = 0; private var bollardIndexType = GLES30.GL_UNSIGNED_SHORT; private var bollardCount = 0
 
     // Dynamic Particle VBOs
     private var partPosVbo = 0; private var partColVbo = 0; private var partSizeVbo = 0
@@ -278,6 +283,7 @@ class CityGlRenderer(
     private val reflVp = FloatArray(16)
     private val skyView = FloatArray(16)
     private val skyVp = FloatArray(16)
+    private val charRootMatrix = FloatArray(16)
     private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
 
     private val boidPosBuf = FloatArray(boids.count * 4)
@@ -401,13 +407,21 @@ class CityGlRenderer(
             for (v in 0 until vc) {
                 val p = v * 3; val u = v * 2; val o = v * 8
                 interleaved[o] = prim.positions[p]; interleaved[o + 1] = prim.positions[p + 1]; interleaved[o + 2] = prim.positions[p + 2]
-                interleaved[o + 3] = prim.normals[p]; interleaved[o + 4] = prim.normals[p + 1]; interleaved[o + 5] = prim.normals[p + 2]
-                interleaved[o + 6] = prim.uvs[u]; interleaved[o + 7] = prim.uvs[u + 1]
+                if (p + 2 < prim.normals.size) {
+                    interleaved[o + 3] = prim.normals[p]; interleaved[o + 4] = prim.normals[p + 1]; interleaved[o + 5] = prim.normals[p + 2]
+                } else {
+                    interleaved[o + 3] = 0f; interleaved[o + 4] = 1f; interleaved[o + 5] = 0f
+                }
+                if (u + 1 < prim.uvs.size) {
+                    interleaved[o + 6] = prim.uvs[u]; interleaved[o + 7] = prim.uvs[u + 1]
+                } else {
+                    interleaved[o + 6] = 0f; interleaved[o + 7] = 0f
+                }
             }
             val vbo = createFloatVbo(interleaved)
-            val ibo = createShortIbo(ShortArray(prim.indices.size) { prim.indices[it].toShort() })
+            val (ibo, indexType) = createIndexBuffer(prim.indices)
             val texId = if (mat.textureIndex in uploadedTextures.indices) uploadedTextures[mat.textureIndex] else 0
-            gpuPrimitives.add(GpuPrim(prim.meshName, vbo, ibo, prim.indices.size, mat, texId, prim.isWater))
+            gpuPrimitives.add(GpuPrim(prim.meshName, vbo, ibo, prim.indices.size, indexType, mat, texId, prim.isWater))
         }
 
         // Sky & stars expanded for massive island & endless ocean horizon
@@ -462,7 +476,7 @@ class CityGlRenderer(
 
         // Build & upload expanded coastal island, sloping golden beaches, ocean piers, endless ocean & props
         islandData = IslandBuilder.build()
-        collision.addTrunkColliders(islandData.trunkColliders)
+        collision.setExtraTrunkColliders(islandData.trunkColliders)
         islandOuterLandMesh = uploadSimpleMesh(islandData.outerLandMesh)
         islandRiverbankMesh = uploadSimpleMesh(islandData.riverbankMesh)
         islandBeachSandMesh = uploadSimpleMesh(islandData.beachSandMesh)
@@ -577,13 +591,14 @@ class CityGlRenderer(
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_TEXTURE_2D, shadowTex, 0)
         GLES30.glDrawBuffers(1, intArrayOf(GLES30.GL_NONE), 0)
         GLES30.glReadBuffer(GLES30.GL_NONE)
+        hasShadowFbo = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
 
         // 2. Planar Water Reflection FBO (512x288 RGBA + depth RB)
         val rbs = IntArray(2)
         GLES30.glGenRenderbuffers(2, rbs, 0)
         planarDepthRb = rbs[0]; ssrDepthRb = rbs[1]
 
-        fun setupColorFbo(fbo: Int, tex: Int, rb: Int) {
+        fun setupColorFbo(fbo: Int, tex: Int, rb: Int): Boolean {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, reflW, reflH, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
@@ -595,9 +610,10 @@ class CityGlRenderer(
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
             GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0)
             GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, rb)
+            return GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
         }
-        setupColorFbo(planarFbo, planarTex, planarDepthRb)
-        setupColorFbo(ssrFbo, ssrTex, ssrDepthRb)
+        hasPlanarFbo = setupColorFbo(planarFbo, planarTex, planarDepthRb)
+        hasSsrFbo = setupColorFbo(ssrFbo, ssrTex, ssrDepthRb)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
@@ -605,6 +621,7 @@ class CityGlRenderer(
         val mesh = DetailedModels.boidBird()
         val gpu = uploadSimpleMesh(mesh)
         boidIndexCount = gpu.indexCount
+        boidIndexType = gpu.indexType
 
         val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0); boidVao = vao[0]
         GLES30.glBindVertexArray(boidVao)
@@ -668,6 +685,7 @@ class CityGlRenderer(
 
         val gpu = uploadSimpleMesh(DetailedModels.streetBollard())
         bollardIndexCount = gpu.indexCount
+        bollardIndexType = gpu.indexType
         val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0); bollardVao = vao[0]
         GLES30.glBindVertexArray(bollardVao)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpu.vbo)
@@ -963,7 +981,7 @@ class CityGlRenderer(
         Matrix.orthoM(lightProj, 0, -56f, 56f, -56f, 56f, 10f, 190f)
         Matrix.setLookAtM(lightView, 0, sunPosX, sunPosY, sunPosZ, playerX, playerY, playerZ, 0f, 1f, 0f)
         Matrix.multiplyMM(lightVp, 0, lightProj, 0, lightView, 0)
-        renderShadowPass()
+        if (hasShadowFbo) renderShadowPass()
 
         // 2. Planar Reflection FBO Pass (mirrored camera across unified river & ocean surface Y = -1.20f)
         val waterY = WorldData.WATER_LEVEL
@@ -971,21 +989,25 @@ class CityGlRenderer(
         val mLookY = -lookY
         Matrix.setLookAtM(reflView, 0, camX, mCamY, camZ, camX + lookX, mCamY + mLookY, camZ + lookZ, 0f, 1f, 0f)
         Matrix.multiplyMM(reflVp, 0, projMatrix, 0, reflView, 0)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, planarFbo)
-        GLES30.glViewport(0, 0, reflW, reflH)
-        renderColorPass(preset, isSunset, camX, mCamY, camZ, lookX, mLookY, lookZ, reflVp, useShadow = 0, usePlanar = 0, useSsr = 0, useClip = 1, clipY = WorldData.WATER_LEVEL - 0.12f, drawWater = false, drawFx = false)
+        if (hasPlanarFbo) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, planarFbo)
+            GLES30.glViewport(0, 0, reflW, reflH)
+            renderColorPass(preset, isSunset, camX, mCamY, camZ, lookX, mLookY, lookZ, reflVp, useShadow = 0, usePlanar = 0, useSsr = 0, useClip = 1, clipY = WorldData.WATER_LEVEL - 0.12f, drawWater = false, drawFx = false)
+        }
 
         // 3. Screen-Space Reflection (SSR) Pre-Pass (captures live opaque world for glass/clearcoat reflections!)
         Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, camX + lookX, camY + lookY, camZ + lookZ, 0f, 1f, 0f)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ssrFbo)
-        GLES30.glViewport(0, 0, reflW, reflH)
-        renderColorPass(preset, isSunset, camX, camY, camZ, lookX, lookY, lookZ, vpMatrix, useShadow = 1, usePlanar = 0, useSsr = 0, useClip = 0, clipY = -99f, drawWater = false, drawFx = false)
+        if (hasSsrFbo) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ssrFbo)
+            GLES30.glViewport(0, 0, reflW, reflH)
+            renderColorPass(preset, isSunset, camX, camY, camZ, lookX, lookY, lookZ, vpMatrix, useShadow = if (hasShadowFbo) 1 else 0, usePlanar = 0, useSsr = 0, useClip = 0, clipY = -99f, drawWater = false, drawFx = false)
+        }
 
         // 4. Final High-Quality Main Screen Pass
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, screenW, screenH)
-        renderColorPass(preset, isSunset, camX, camY, camZ, lookX, lookY, lookZ, vpMatrix, useShadow = 1, usePlanar = 1, useSsr = 1, useClip = 0, clipY = -99f, drawWater = true, drawFx = true)
+        renderColorPass(preset, isSunset, camX, camY, camZ, lookX, lookY, lookZ, vpMatrix, useShadow = if (hasShadowFbo) 1 else 0, usePlanar = if (hasPlanarFbo) 1 else 0, useSsr = if (hasSsrFbo) 1 else 0, useClip = 0, clipY = -99f, drawWater = true, drawFx = true)
     }
 
     private fun renderShadowPass() {
@@ -1001,7 +1023,7 @@ class CityGlRenderer(
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vbo)
             GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 32, 0)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, p.indexType, 0)
         }
         // Cast shadows for player in 3P and nearby vehicles
         if (input.isThirdPerson) {
@@ -1012,7 +1034,7 @@ class CityGlRenderer(
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, humanTorsoMesh.vbo)
             GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, humanTorsoMesh.ibo)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, humanTorsoMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, humanTorsoMesh.indexCount, humanTorsoMesh.indexType, 0)
         }
         // Cast shadows for ocean piers, lifeguard towers, umbrellas & coastal trees
         GLES30.glUniformMatrix4fv(uLightMvp, 1, false, lightVp, 0)
@@ -1020,7 +1042,7 @@ class CityGlRenderer(
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sm.vbo)
             GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, sm.ibo)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, sm.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, sm.indexCount, sm.indexType, 0)
         }
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -1199,7 +1221,7 @@ class CityGlRenderer(
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 32, 12)
         GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 32, 24)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, p.indexType, 0)
     }
 
     private fun drawIslandWorld(activeVp: FloatArray) {
@@ -1342,13 +1364,12 @@ class CityGlRenderer(
         val swing = sin(walkPhase) * (if (abs(walkPhase) > 0.05f) 28f else 0f)
         val bob = abs(sin(walkPhase)) * 0.045f
 
-        val root = FloatArray(16)
-        Matrix.setIdentityM(root, 0)
-        Matrix.translateM(root, 0, x, y + bob + crouchDrop, z)
-        Matrix.rotateM(root, 0, yawDeg, 0f, 1f, 0f)
+        Matrix.setIdentityM(charRootMatrix, 0)
+        Matrix.translateM(charRootMatrix, 0, x, y + bob + crouchDrop, z)
+        Matrix.rotateM(charRootMatrix, 0, yawDeg, 0f, 1f, 0f)
 
         fun part(tx: Float, ty: Float, tz: Float, rotX: Float, mesh: GpuSimpleMesh, c: FloatArray, metal: Float, rough: Float) {
-            Matrix.translateM(tmpMatrix, 0, root, 0, tx, ty, tz)
+            Matrix.translateM(tmpMatrix, 0, charRootMatrix, 0, tx, ty, tz)
             if (rotX != 0f) Matrix.rotateM(tmpMatrix, 0, rotX, 1f, 0f, 0f)
             Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
             GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
@@ -1431,7 +1452,7 @@ class CityGlRenderer(
         GLES30.glUniform3f(instEmissiveAdd, 0f, 0f, 0f)
 
         GLES30.glBindVertexArray(boidVao)
-        GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, boidIndexCount, GLES30.GL_UNSIGNED_SHORT, 0, boids.count)
+        GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, boidIndexCount, boidIndexType, 0, boids.count)
         GLES30.glBindVertexArray(0)
     }
 
@@ -1450,7 +1471,7 @@ class CityGlRenderer(
         GLES30.glUniform3f(instEmissiveAdd, 1.0f * em, 0.72f * em, 0.28f * em)
 
         GLES30.glBindVertexArray(bollardVao)
-        GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, bollardIndexCount, GLES30.GL_UNSIGNED_SHORT, 0, bollardCount)
+        GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, bollardIndexCount, bollardIndexType, 0, bollardCount)
         GLES30.glBindVertexArray(0)
     }
 
@@ -1478,7 +1499,7 @@ class CityGlRenderer(
                 Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
                 GLES30.glUniformMatrix4fv(volModel, 1, false, modelMatrix, 0)
                 GLES30.glUniformMatrix4fv(volMvp, 1, false, mvpMatrix, 0)
-                GLES30.glDrawElements(GLES30.GL_TRIANGLES, lampConeMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+                GLES30.glDrawElements(GLES30.GL_TRIANGLES, lampConeMesh.indexCount, lampConeMesh.indexType, 0)
             }
         }
 
@@ -1502,7 +1523,7 @@ class CityGlRenderer(
             Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
             GLES30.glUniformMatrix4fv(volModel, 1, false, modelMatrix, 0)
             GLES30.glUniformMatrix4fv(volMvp, 1, false, mvpMatrix, 0)
-            GLES30.glDrawElements(GLES30.GL_TRIANGLES, sunShaftMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, sunShaftMesh.indexCount, sunShaftMesh.indexType, 0)
         }
 
         GLES30.glDisableVertexAttribArray(0)
@@ -1558,7 +1579,7 @@ class CityGlRenderer(
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, mesh.ibo)
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, mesh.indexType, 0)
     }
 
     private fun emitHudSnapshot() {
@@ -1593,7 +1614,8 @@ class CityGlRenderer(
             data[i * 6] = mesh.positions[i * 3]; data[i * 6 + 1] = mesh.positions[i * 3 + 1]; data[i * 6 + 2] = mesh.positions[i * 3 + 2]
             data[i * 6 + 3] = mesh.normals[i * 3]; data[i * 6 + 4] = mesh.normals[i * 3 + 1]; data[i * 6 + 5] = mesh.normals[i * 3 + 2]
         }
-        return GpuSimpleMesh(createFloatVbo(data), createShortIbo(ShortArray(mesh.indices.size) { mesh.indices[it].toShort() }), mesh.indices.size)
+        val (ibo, indexType) = createIndexBuffer(mesh.indices)
+        return GpuSimpleMesh(createFloatVbo(data), ibo, mesh.indices.size, indexType)
     }
 
     private fun allocFloatBuf(size: Int): FloatBuffer = ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -1613,12 +1635,31 @@ class CityGlRenderer(
         return ids[0]
     }
 
+    private fun createIndexBuffer(indices: IntArray): Pair<Int, Int> {
+        var maxIdx = 0
+        for (idx in indices) if (idx > maxIdx) maxIdx = idx
+        return if (maxIdx > 65535) {
+            Pair(createIntIbo(indices), GLES30.GL_UNSIGNED_INT)
+        } else {
+            Pair(createShortIbo(ShortArray(indices.size) { indices[it].toShort() }), GLES30.GL_UNSIGNED_SHORT)
+        }
+    }
+
     private fun createShortIbo(data: ShortArray): Int {
         val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0)
         val sb: ShortBuffer = ByteBuffer.allocateDirect(data.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
         sb.put(data).position(0)
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ids[0])
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, data.size * 2, sb, GLES30.GL_STATIC_DRAW)
+        return ids[0]
+    }
+
+    private fun createIntIbo(data: IntArray): Int {
+        val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0)
+        val ib: IntBuffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer()
+        ib.put(data).position(0)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ids[0])
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, data.size * 4, ib, GLES30.GL_STATIC_DRAW)
         return ids[0]
     }
 
@@ -1641,8 +1682,14 @@ class CityGlRenderer(
         val prog = GLES30.glCreateProgram()
         GLES30.glAttachShader(prog, vs); GLES30.glAttachShader(prog, fs)
         GLES30.glLinkProgram(prog)
+        GLES30.glDetachShader(prog, vs); GLES30.glDetachShader(prog, fs)
+        GLES30.glDeleteShader(vs); GLES30.glDeleteShader(fs)
         val ok = IntArray(1); GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, ok, 0)
-        require(ok[0] != 0) { "Shader link failed: ${GLES30.glGetProgramInfoLog(prog)}" }
+        if (ok[0] == 0) {
+            val log = GLES30.glGetProgramInfoLog(prog)
+            GLES30.glDeleteProgram(prog)
+            throw IllegalArgumentException("Shader link failed: $log")
+        }
         return prog
     }
 
