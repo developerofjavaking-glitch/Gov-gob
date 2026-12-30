@@ -106,7 +106,13 @@ class MainActivity : ComponentActivity() {
                                 onToggleCrouch = viewModel.input::queueCrouchToggle,
                                 onToggleCamera = viewModel::toggleCameraMode,
                                 onCycleAtmosphere = viewModel::cycleAtmosphere,
-                                onTogglePause = viewModel::togglePause
+                                onTogglePause = viewModel::togglePause,
+                                onEnterExitVehicle = viewModel::enterOrExitVehicle,
+                                onThrottleChange = { viewModel.input.driveThrottle = it },
+                                onBrakeChange = { viewModel.input.driveBrake = it },
+                                onSteerLeftChange = { viewModel.input.driveSteerLeft = it },
+                                onSteerRightChange = { viewModel.input.driveSteerRight = it },
+                                onHorn = viewModel::honkHorn
                             )
 
                             if (hud.allCollected && !settings.victoryDismissed && !settings.isPaused) {

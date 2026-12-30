@@ -21,6 +21,11 @@ class SimpleAudioManager {
     private val jumpPcm: ShortArray = makeTone(0.14f, 180f, 420f, noisy = false, harmonic = false)
     private val pickupPcm: ShortArray = makeTone(0.28f, 520f, 1040f, noisy = false, harmonic = true)
     private val victoryPcm: ShortArray = makeChordFanfare()
+    private val doorOpenPcm: ShortArray = makeTone(0.16f, 240f, 155f, noisy = true, harmonic = false)
+    private val doorSlamPcm: ShortArray = makeTone(0.14f, 130f, 48f, noisy = true, harmonic = false)
+    private val throwThudPcm: ShortArray = makeTone(0.20f, 165f, 52f, noisy = true, harmonic = false)
+    private val hornPcm: ShortArray = makeTone(0.32f, 420f, 420f, noisy = false, harmonic = true)
+    private val enginePulsePcm: ShortArray = makeTone(0.12f, 74f, 92f, noisy = true, harmonic = false)
 
     private val lock = Any()
     private val activeTracks = mutableListOf<AudioTrack>()
@@ -45,6 +50,33 @@ class SimpleAudioManager {
     fun playVictory() {
         if (!enabled) return
         playPcm(victoryPcm, 0.42f, 1.0f)
+    }
+
+    fun playDoorOpen() {
+        if (!enabled) return
+        playPcm(doorOpenPcm, 0.30f, 1.08f)
+    }
+
+    fun playDoorSlam() {
+        if (!enabled) return
+        playPcm(doorSlamPcm, 0.40f, 0.92f)
+    }
+
+    fun playThrowThud() {
+        if (!enabled) return
+        playPcm(throwThudPcm, 0.38f, 0.85f)
+    }
+
+    fun playHorn(isAuto: Boolean) {
+        if (!enabled) return
+        playPcm(hornPcm, 0.36f, if (isAuto) 1.38f else 0.95f)
+    }
+
+    fun playEnginePulse(speedRatio: Float) {
+        if (!enabled) return
+        val pitch = 0.72f + speedRatio.coerceIn(0f, 1f) * 1.15f
+        val vol = 0.08f + speedRatio.coerceIn(0f, 1f) * 0.12f
+        playPcm(enginePulsePcm, vol, pitch)
     }
 
     private fun playPcm(pcm: ShortArray, volume: Float, pitch: Float) {

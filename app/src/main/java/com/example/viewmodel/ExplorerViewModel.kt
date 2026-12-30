@@ -87,16 +87,26 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
     fun togglePause() {
         val next = !_settings.value.isPaused
         input.isPaused = next
+        if (next) input.clearDriveTouchInputs()
         _settings.update { it.copy(isPaused = next) }
     }
 
     fun setPaused(paused: Boolean) {
         input.isPaused = paused
+        if (paused) input.clearDriveTouchInputs()
         _settings.update { it.copy(isPaused = paused) }
     }
 
     fun toggleCameraMode() {
         input.isThirdPerson = !input.isThirdPerson
+    }
+
+    fun enterOrExitVehicle() {
+        input.queueEnterExit()
+    }
+
+    fun honkHorn() {
+        input.queueHorn()
     }
 
     fun cycleAtmosphere() {

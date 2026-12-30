@@ -250,6 +250,21 @@ object DetailedModels {
         addBox(0f, 0.80f, -2.15f, 1.78f, 0.10f, 0.08f)
     }.build()
 
+    /** Articulated sports car door hinged at local (0, 0, 0), extending toward -Z along the cabin side. */
+    fun sportsCarDoorPanel(side: Float): SimpleMesh = SimpleMeshBuilder().apply {
+        // Outer sculpted door skin (offset slightly outward from hinge axis at X=0)
+        addBox(side * 0.03f, 0.0f, -0.56f, 0.09f, 0.44f, 1.12f)
+        // Upper window beltline trim & recessed door handle
+        addBox(side * 0.065f, 0.10f, -0.86f, 0.04f, 0.055f, 0.18f)
+        // Side mirror housing attached near front hinge
+        addBox(side * 0.14f, 0.24f, -0.14f, 0.22f, 0.11f, 0.15f)
+    }.build()
+
+    /** Tinted side window mounted to the swinging sports car door. */
+    fun sportsCarDoorGlass(side: Float): SimpleMesh = SimpleMeshBuilder().apply {
+        addBox(side * 0.01f, 0.34f, -0.54f, 0.035f, 0.28f, 0.94f)
+    }.build()
+
     fun wheelTire(radius: Float = 0.36f, width: Float = 0.28f): SimpleMesh = SimpleMeshBuilder().apply {
         addCylinderX(0f, 0f, 0f, radius, width, 16)
     }.build()
@@ -266,9 +281,16 @@ object DetailedModels {
         addTaperedBox(0f, 0.82f, 1.02f, 1.26f, 0.65f, 0.92f, 0.40f, 0.66f, -0.10f)
         // Rear engine hood + passenger back wall
         addBox(0f, 1.02f, -1.24f, 1.28f, 0.88f, 0.26f)
-        // Side lower guards
-        addBox(-0.66f, 0.84f, -0.45f, 0.08f, 0.44f, 1.45f)
-        addBox(0.66f, 0.84f, -0.45f, 0.08f, 0.44f, 1.45f)
+        // Side lower guards (rear passenger section stays fixed; front driver door hinges open!)
+        addBox(-0.66f, 0.84f, -0.78f, 0.08f, 0.44f, 0.82f)
+        addBox(0.66f, 0.84f, -0.78f, 0.08f, 0.44f, 0.82f)
+    }.build()
+
+    /** Hinged auto-rickshaw driver side gate/door swinging open from the front pillar. */
+    fun autoSideDoor(side: Float): SimpleMesh = SimpleMeshBuilder().apply {
+        addBox(side * 0.02f, 0.0f, -0.34f, 0.07f, 0.42f, 0.68f)
+        // Upper safety bar
+        addBox(side * 0.025f, 0.28f, -0.34f, 0.045f, 0.045f, 0.68f)
     }.build()
 
     fun autoCanopyYellow(): SimpleMesh = SimpleMeshBuilder().apply {
@@ -295,6 +317,12 @@ object DetailedModels {
 
     fun autoGlass(): SimpleMesh = SimpleMeshBuilder().apply {
         addBox(0f, 1.44f, 0.86f, 1.04f, 0.54f, 0.05f, -0.18f)
+    }.build()
+
+    fun autoSeatOnly(): SimpleMesh = SimpleMeshBuilder().apply {
+        // Rear passenger bench + driver saddle seat (driver rendered dynamically so ejection removes them!)
+        addBox(0f, 0.84f, -0.82f, 1.12f, 0.24f, 0.52f)
+        addBox(0f, 0.82f, 0.14f, 0.44f, 0.16f, 0.40f)
     }.build()
 
     fun autoInteriorAndDriver(): SimpleMesh = SimpleMeshBuilder().apply {

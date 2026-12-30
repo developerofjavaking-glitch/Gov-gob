@@ -45,9 +45,15 @@ class CityGlSurfaceView(
             KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> { input.kbLeft.set(true); true }
             KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> { input.kbRight.set(true); true }
             KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> { input.kbSprint.set(true); true }
-            KeyEvent.KEYCODE_SPACE -> { if (isInitialPress) input.queueJump(); true }
+            KeyEvent.KEYCODE_SPACE -> {
+                input.kbHandbrake.set(true)
+                if (isInitialPress) input.queueJump()
+                true
+            }
             KeyEvent.KEYCODE_C -> { if (isInitialPress) input.queueCrouchToggle(); true }
             KeyEvent.KEYCODE_T -> { if (isInitialPress) input.queueCycleAtmosphere(); true }
+            KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_E -> { if (isInitialPress) input.queueEnterExit(); true }
+            KeyEvent.KEYCODE_H -> { if (isInitialPress) input.queueHorn(); true }
             else -> super.onKeyDown(keyCode, event)
         }
     }
@@ -59,6 +65,7 @@ class CityGlSurfaceView(
             KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> { input.kbLeft.set(false); true }
             KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> { input.kbRight.set(false); true }
             KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> { input.kbSprint.set(false); true }
+            KeyEvent.KEYCODE_SPACE -> { input.kbHandbrake.set(false); true }
             else -> super.onKeyUp(keyCode, event)
         }
     }
@@ -79,6 +86,7 @@ class CityGlSurfaceView(
         input.kbLeft.set(false)
         input.kbRight.set(false)
         input.kbSprint.set(false)
+        input.kbHandbrake.set(false)
     }
 
     /**

@@ -29,12 +29,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WbSunny
@@ -74,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.engine.HudSnapshot
 import com.example.engine.MinimapRect
+import com.example.engine.VehicleMode
 import com.example.engine.WorldData
 import com.example.ui.theme.DayAccent
 import com.example.ui.theme.ExplorerAmber
@@ -193,7 +200,13 @@ fun GameHudOverlay(
     onToggleCrouch: () -> Unit,
     onToggleCamera: () -> Unit,
     onCycleAtmosphere: () -> Unit,
-    onTogglePause: () -> Unit
+    onTogglePause: () -> Unit,
+    onEnterExitVehicle: () -> Unit,
+    onThrottleChange: (Boolean) -> Unit,
+    onBrakeChange: (Boolean) -> Unit,
+    onSteerLeftChange: (Boolean) -> Unit,
+    onSteerRightChange: (Boolean) -> Unit,
+    onHorn: () -> Unit
 ) {
     // Auto-fading district banner
     var showBanner by remember { mutableStateOf(false) }
@@ -204,6 +217,10 @@ fun GameHudOverlay(
             showBanner = false
         }
     }
+
+    val isOnFoot = hud.vehicleMode == VehicleMode.ON_FOOT
+    val isDriving = hud.vehicleMode == VehicleMode.DRIVING
+    val isAnimatingVehicle = hud.vehicleMode == VehicleMode.ENTERING || hud.vehicleMode == VehicleMode.EXITING
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. Full right-side look pad BEHIND interactive controls
@@ -217,20 +234,22 @@ fun GameHudOverlay(
             )
         }
 
-        // 2. Center subtle crosshair (pulses gold when very close to a City Orb)
-        val nearOrb = hud.nearestOrbDist < 14f
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(if (nearOrb) 12.dp else 7.dp)
-                .clip(CircleShape)
-                .background(if (nearOrb) ExplorerGoldBright.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.78f))
-                .border(
-                    width = if (nearOrb) 1.5.dp else 0.dp,
-                    color = if (nearOrb) Color.White else Color.Transparent,
-                    shape = CircleShape
-                )
-        )
+        // 2. Center subtle crosshair on foot (pulses gold when very close to a City Orb)
+        if (isOnFoot) {
+            val nearOrb = hud.nearestOrbDist < 14f
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(if (nearOrb) 12.dp else 7.dp)
+                    .clip(CircleShape)
+                    .background(if (nearOrb) ExplorerGoldBright.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.78f))
+                    .border(
+                        width = if (nearOrb) 1.5.dp else 0.dp,
+                        color = if (nearOrb) Color.White else Color.Transparent,
+                        shape = CircleShape
+                    )
+            )
+        }
 
         // 3. Safe-drawing padded HUD shell
         Box(
@@ -436,66 +455,120 @@ fun GameHudOverlay(
                 }
             }
 
-            // Bottom-Left: Virtual Joystick
-            if (!settings.isPaused) {
+            // --- ON FOOT CONTROLS ---
+            if (!settings.isPaused && isOnFoot) {
+                // Bottom-Left: Virtual Joystick
                 VirtualJoystick(
                     onDirectionChanged = onMoveInput,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 12.dp, bottom = 10.dp)
                 )
-            }
 
-            // Bottom-Center: Sleek Stamina Bar + fading initial hint
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp)
-            ) {
-                AnimatedVisibility(
-                    visible = !hud.hasMoved && !settings.isPaused,
-                    enter = fadeIn(),
-                    exit = fadeOut(tween(600))
-                ) {
-                    Text(
-                        text = stringResource(R.string.hint_controls),
-                        color = HudTextSecondary,
-                        fontFamily = SpaceGroteskFamily,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0x990A1420))
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
-                }
-
-                Box(
+                // Bottom-Center: Sleek Stamina Bar + fading initial hint
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .width(168.dp)
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0x9908111C))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(4.dp))
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
                 ) {
-                    val staminaColor = when {
-                        hud.staminaRatio < 0.25f -> Color(0xFFEF4444)
-                        hud.isSprinting -> ExplorerAmber
-                        else -> ExplorerCyan
+                    AnimatedVisibility(
+                        visible = !hud.hasMoved,
+                        enter = fadeIn(),
+                        exit = fadeOut(tween(600))
+                    ) {
+                        Text(
+                            text = stringResource(R.string.hint_controls),
+                            color = HudTextSecondary,
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x990A1420))
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
                     }
+
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(hud.staminaRatio.coerceIn(0f, 1f))
+                            .width(168.dp)
+                            .height(8.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(staminaColor)
-                    )
+                            .background(Color(0x9908111C))
+                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(4.dp))
+                    ) {
+                        val staminaColor = when {
+                            hud.staminaRatio < 0.25f -> Color(0xFFEF4444)
+                            hud.isSprinting -> ExplorerAmber
+                            else -> ExplorerCyan
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(hud.staminaRatio.coerceIn(0f, 1f))
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(staminaColor)
+                        )
+                    }
                 }
-            }
 
-            // Bottom-Right: Multi-touch safe Action Button Cluster (JUMP, RUN, LOW)
-            if (!settings.isPaused) {
+                // Floating ENTER CAR / ENTER AUTO pill when near any vehicle
+                val nearVehicleAuto = hud.nearbyVehicleIsAuto
+                AnimatedVisibility(
+                    visible = nearVehicleAuto != null,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 18.dp, bottom = 182.dp)
+                ) {
+                    val isAuto = nearVehicleAuto == true
+                    val enterLabel = stringResource(
+                        if (isAuto) R.string.action_enter_auto else R.string.action_enter_car
+                    )
+                    val distMeters = hud.nearbyVehicleDist.roundToInt().coerceAtLeast(1)
+                    Surface(
+                        onClick = onEnterExitVehicle,
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xE60F1D2E),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .height(50.dp)
+                            .border(2.dp, ExplorerGoldBright, RoundedCornerShape(24.dp))
+                            .testTag("enter_vehicle_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 18.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DirectionsCar,
+                                contentDescription = stringResource(R.string.cd_enter_vehicle),
+                                tint = ExplorerGoldBright,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = enterLabel,
+                                color = Color.White,
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                letterSpacing = 1.sp
+                            )
+                            Text(
+                                text = "${distMeters}m",
+                                color = ExplorerCyan,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-Right: Multi-touch safe Action Button Cluster (JUMP, RUN, LOW)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -542,6 +615,261 @@ fun GameHudOverlay(
                             .align(Alignment.TopCenter)
                             .padding(end = 26.dp, top = 10.dp)
                     )
+                }
+            }
+
+            // --- ENTERING / EXITING CINEMATIC STATUS BADGE ---
+            if (!settings.isPaused && isAnimatingVehicle) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 22.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xD90A1420))
+                        .border(1.5.dp, ExplorerGoldBright, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .testTag("vehicle_sequence_badge")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DirectionsCar,
+                        contentDescription = null,
+                        tint = ExplorerGoldBright,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = hud.sequenceStage.ifEmpty { "ENTERING" },
+                        color = HudTextPrimary,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        letterSpacing = 1.6.sp
+                    )
+                }
+            }
+
+            // --- DEDICATED DRIVING CONTROLS ---
+            if (!settings.isPaused && isDriving) {
+                // Bottom-Left: Dedicated LEFT & RIGHT Steering Buttons
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, bottom = 14.dp)
+                ) {
+                    DriveHoldButton(
+                        label = stringResource(R.string.action_steer_left),
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        width = 76.dp,
+                        height = 76.dp,
+                        bgColor = Color(0xB81E293B),
+                        activeColor = Color(0xE60EA5E9),
+                        borderColor = ExplorerCyan.copy(alpha = 0.75f),
+                        contentDesc = stringResource(R.string.cd_steer_left),
+                        testTagName = "steer_left_button",
+                        onPressChanged = onSteerLeftChange
+                    )
+                    DriveHoldButton(
+                        label = stringResource(R.string.action_steer_right),
+                        icon = Icons.AutoMirrored.Filled.ArrowForward,
+                        width = 76.dp,
+                        height = 76.dp,
+                        bgColor = Color(0xB81E293B),
+                        activeColor = Color(0xE60EA5E9),
+                        borderColor = ExplorerCyan.copy(alpha = 0.75f),
+                        contentDesc = stringResource(R.string.cd_steer_right),
+                        testTagName = "steer_right_button",
+                        onPressChanged = onSteerRightChange
+                    )
+                }
+
+                // Bottom-Center: Digital Speedometer + Gear Badge + Subtle Control Hint
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.hint_drive_controls),
+                        color = HudTextSecondary.copy(alpha = 0.9f),
+                        fontFamily = SpaceGroteskFamily,
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x880A1420))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xCC0A1422))
+                            .border(1.5.dp, ExplorerCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("speedometer_panel")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = ExplorerCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${hud.speedKmh}",
+                                color = Color.White,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 24.sp
+                            )
+                            Text(
+                                text = stringResource(R.string.unit_kmh),
+                                color = HudTextMuted,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when (hud.gearLabel) {
+                                        "R" -> Color(0xCCDC2626)
+                                        "D" -> Color(0xCC059669)
+                                        else -> Color(0xCC475569)
+                                    }
+                                )
+                        ) {
+                            Text(
+                                text = hud.gearLabel,
+                                color = Color.White,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Text(
+                            text = if (hud.activeVehicleIsAuto) "AUTO" else "CAR",
+                            color = ExplorerGoldBright,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                // Bottom-Right: Dedicated EXIT, HORN, BRAKE & GAS Cluster
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 12.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // HORN tap button (48.dp+ touch target)
+                        Surface(
+                            onClick = onHorn,
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xCCF59E0B),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                                .testTag("horn_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Campaign,
+                                    contentDescription = stringResource(R.string.cd_horn),
+                                    tint = ExplorerNavyDeep,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.action_horn),
+                                    color = ExplorerNavyDeep,
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+
+                        // EXIT vehicle button (48.dp+ touch target)
+                        Surface(
+                            onClick = onEnterExitVehicle,
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xDCE11D48),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+                                .testTag("exit_vehicle_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = stringResource(R.string.cd_exit_vehicle),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.action_exit_vehicle),
+                                    color = Color.White,
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    letterSpacing = 0.8.sp
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        DriveHoldButton(
+                            label = stringResource(R.string.action_brake),
+                            width = 74.dp,
+                            height = 70.dp,
+                            bgColor = Color(0xCCDC2626),
+                            activeColor = Color(0xF5EF4444),
+                            borderColor = Color(0xFFFCA5A5),
+                            contentDesc = stringResource(R.string.cd_brake),
+                            testTagName = "brake_button",
+                            onPressChanged = onBrakeChange
+                        )
+                        DriveHoldButton(
+                            label = stringResource(R.string.action_gas),
+                            width = 80.dp,
+                            height = 96.dp,
+                            bgColor = Color(0xCC059669),
+                            activeColor = Color(0xF510B981),
+                            borderColor = Color(0xFF6EE7B7),
+                            contentDesc = stringResource(R.string.cd_gas),
+                            testTagName = "gas_button",
+                            onPressChanged = onThrottleChange
+                        )
+                    }
                 }
             }
         }

@@ -37,4 +37,21 @@
     <string name="cd_logo">Velocity Simulator emblem</string>
     <string name="cd_orb">City orb counter</string>
     <string name="hint_controls">Left pad: Move · Right side: Look · 1P/3P: Camera</string>
+    <string name="action_enter_car">ENTER CAR</string>
+    <string name="action_enter_auto">ENTER AUTO</string>
+    <string name="action_exit_vehicle">EXIT</string>
+    <string name="action_gas">GAS</string>
+    <string name="action_brake">BRAKE</string>
+    <string name="action_horn">HORN</string>
+    <string name="action_steer_left">LEFT</string>
+    <string name="action_steer_right">RIGHT</string>
+    <string name="unit_kmh">KM/H</string>
+    <string name="cd_enter_vehicle">Enter nearby vehicle</string>
+    <string name="cd_exit_vehicle">Exit vehicle</string>
+    <string name="cd_steer_left">Steer left</string>
+    <string name="cd_steer_right">Steer right</string>
+    <string name="cd_gas">Accelerate</string>
+    <string name="cd_brake">Brake or reverse</string>
+    <string name="cd_horn">Honk horn</string>
+    <string name="hint_drive_controls">Hold arrows to steer · GAS/BRAKE to drive · EXIT to step out</string>
 </resources>

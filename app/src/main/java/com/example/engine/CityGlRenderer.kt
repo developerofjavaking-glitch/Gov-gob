@@ -22,6 +22,10 @@ import kotlin.random.Random
 
 data class CarBlip(val x: Float, val z: Float, val isXAxis: Boolean, val isAuto: Boolean = false)
 
+enum class VehicleMode {
+    ON_FOOT, ENTERING, DRIVING, EXITING
+}
+
 data class HudSnapshot(
     val fps: Int = 60,
     val collectedCount: Int = 0,
@@ -42,7 +46,14 @@ data class HudSnapshot(
     val carBlips: List<CarBlip> = emptyList(),
     val nearestOrbDist: Float = 99f,
     val allCollected: Boolean = false,
-    val hasMoved: Boolean = false
+    val hasMoved: Boolean = false,
+    val vehicleMode: VehicleMode = VehicleMode.ON_FOOT,
+    val nearbyVehicleIsAuto: Boolean? = null,
+    val nearbyVehicleDist: Float = 99f,
+    val activeVehicleIsAuto: Boolean = false,
+    val speedKmh: Int = 0,
+    val gearLabel: String = "P",
+    val sequenceStage: String = ""
 )
 
 class GameInputState {
@@ -54,11 +65,19 @@ class GameInputState {
     @Volatile var touchSensitivity: Float = WorldData.DEFAULT_TOUCH_SENSITIVITY
     @Volatile var autoCycle: Boolean = false
 
+    // Dedicated driving touch controls
+    @Volatile var driveThrottle: Boolean = false
+    @Volatile var driveBrake: Boolean = false
+    @Volatile var driveSteerLeft: Boolean = false
+    @Volatile var driveSteerRight: Boolean = false
+    @Volatile var driveHandbrake: Boolean = false
+
     val kbForward = AtomicBoolean(false)
     val kbBack = AtomicBoolean(false)
     val kbLeft = AtomicBoolean(false)
     val kbRight = AtomicBoolean(false)
     val kbSprint = AtomicBoolean(false)
+    val kbHandbrake = AtomicBoolean(false)
 
     private val lock = Any()
     private var lookDeltaX = 0f
@@ -69,6 +88,8 @@ class GameInputState {
     private var resetOrbsQueued = false
     private var pendingAtmosphere: Int? = null
     private var cycleAtmosphereQueued = false
+    private var enterExitQueued = false
+    private var hornQueued = false
 
     fun addLookDelta(dx: Float, dy: Float) { synchronized(lock) { lookDeltaX += dx; lookDeltaY += dy } }
     fun queueJump() { synchronized(lock) { jumpQueued = true } }
@@ -77,20 +98,36 @@ class GameInputState {
     fun queueResetOrbs() { synchronized(lock) { resetOrbsQueued = true } }
     fun queueCycleAtmosphere() { synchronized(lock) { cycleAtmosphereQueued = true } }
     fun queueSetAtmosphere(index: Int) { synchronized(lock) { pendingAtmosphere = index.coerceIn(0, 2) } }
+    fun queueEnterExit() { synchronized(lock) { enterExitQueued = true } }
+    fun queueHorn() { synchronized(lock) { hornQueued = true } }
+
+    fun clearDriveTouchInputs() {
+        driveThrottle = false
+        driveBrake = false
+        driveSteerLeft = false
+        driveSteerRight = false
+        driveHandbrake = false
+    }
 
     data class Consumed(
         val lookX: Float, val lookY: Float,
         val jump: Boolean, val crouchToggle: Boolean,
         val respawn: Boolean, val resetOrbs: Boolean,
-        val cycleAtm: Boolean, val setAtm: Int?
+        val cycleAtm: Boolean, val setAtm: Int?,
+        val enterExit: Boolean, val horn: Boolean
     )
 
     fun consume(): Consumed = synchronized(lock) {
-        val c = Consumed(lookDeltaX, lookDeltaY, jumpQueued, crouchToggleQueued, respawnQueued, resetOrbsQueued, cycleAtmosphereQueued, pendingAtmosphere)
+        val c = Consumed(
+            lookDeltaX, lookDeltaY, jumpQueued, crouchToggleQueued,
+            respawnQueued, resetOrbsQueued, cycleAtmosphereQueued, pendingAtmosphere,
+            enterExitQueued, hornQueued
+        )
         lookDeltaX = 0f; lookDeltaY = 0f
         jumpQueued = false; crouchToggleQueued = false
         respawnQueued = false; resetOrbsQueued = false
         cycleAtmosphereQueued = false; pendingAtmosphere = null
+        enterExitQueued = false; hornQueued = false
         c
     }
 }
@@ -111,13 +148,47 @@ private class GpuSimpleMesh(val vbo: Int, val ibo: Int, val indexCount: Int, val
 private class VehicleAgent(
     val isXAxis: Boolean,
     val isAuto: Boolean,
-    var pos: Float,
-    val laneCoord: Float,
-    val speed: Float,
+    var x: Float,
+    var z: Float,
+    var yawDeg: Float,
+    var speed: Float,
+    val cruiseSpeed: Float,
     val color: FloatArray,
     val stripeColor: FloatArray,
+    val driverShirt: FloatArray,
+    val driverPants: FloatArray,
+    val driverSkin: FloatArray,
+    val driverCap: FloatArray,
+    var hasDriver: Boolean = true,
+    var isAiControlled: Boolean = true,
+    var isOccupiedByPlayer: Boolean = false,
     var wheelAngleDeg: Float = 0f,
-    var exhaustTimer: Float = 0f
+    var steerAngleDeg: Float = 0f,
+    var doorAngleDeg: Float = 0f,
+    var doorSide: Float = 1f, // +1f = local +X side, -1f = local -X side
+    var braking: Boolean = false,
+    var exhaustTimer: Float = 0f,
+    var honkTimer: Float = 0f
+)
+
+private class EjectedDriver(
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var yawDeg: Float,
+    var rollDeg: Float,
+    var rollVel: Float,
+    val shirt: FloatArray,
+    val pants: FloatArray,
+    val skin: FloatArray,
+    val cap: FloatArray,
+    var age: Float = 0f,
+    var grounded: Boolean = false,
+    var landedAt: Float = -1f,
+    var walkPhase: Float = 0f
 )
 
 /**
@@ -209,12 +280,18 @@ class CityGlRenderer(
     private lateinit var carTailMesh: GpuSimpleMesh
     private lateinit var carTireMesh: GpuSimpleMesh
     private lateinit var carRimMesh: GpuSimpleMesh
+    private lateinit var carDoorLeftMesh: GpuSimpleMesh
+    private lateinit var carDoorRightMesh: GpuSimpleMesh
+    private lateinit var carDoorGlassLeftMesh: GpuSimpleMesh
+    private lateinit var carDoorGlassRightMesh: GpuSimpleMesh
 
     private lateinit var autoBodyMesh: GpuSimpleMesh
     private lateinit var autoCanopyMesh: GpuSimpleMesh
     private lateinit var autoFrameMesh: GpuSimpleMesh
     private lateinit var autoGlassMesh: GpuSimpleMesh
-    private lateinit var autoIntMesh: GpuSimpleMesh
+    private lateinit var autoSeatMesh: GpuSimpleMesh
+    private lateinit var autoDoorLeftMesh: GpuSimpleMesh
+    private lateinit var autoDoorRightMesh: GpuSimpleMesh
     private lateinit var autoHeadMesh: GpuSimpleMesh
     private lateinit var autoTailMesh: GpuSimpleMesh
     private lateinit var autoTireMesh: GpuSimpleMesh
@@ -267,6 +344,7 @@ class CityGlRenderer(
     private val npcs = NpcSystem()
     private val particles = ParticleSystem(maxParticles = 260)
     private val vehicles = mutableListOf<VehicleAgent>()
+    private val ejectedDrivers = mutableListOf<EjectedDriver>()
 
     // Reusable scratch matrices & buffers
     private val projMatrix = FloatArray(16)
@@ -335,6 +413,38 @@ class CityGlRenderer(
     private var bannerDistrict = "CENTRAL PARK"
     private var bannerTriggerId = 1
 
+    // Vehicle interaction / hijack sequence state
+    private var vehicleMode = VehicleMode.ON_FOOT
+    private var activeVehicleIndex = -1
+    private var nearbyVehicleIndex = -1
+    private var nearbyVehicleDist = 99f
+    private var enterSide = 1f
+    private var seqTimer = 0f
+    private var doorSoundPlayed = false
+    private var ejectTriggered = false
+    private var doorCloseSoundPlayed = false
+    private var engineSoundAccum = 0f
+    private var seqStartPlayerX = 0f
+    private var seqStartPlayerY = 0f
+    private var seqStartPlayerZ = 0f
+    private var seqStartPlayerYaw = 0f
+    private var seqPlayerVisualX = 0f
+    private var seqPlayerVisualY = 0f
+    private var seqPlayerVisualZ = 0f
+    private var seqPlayerVisualYaw = 0f
+    private var seqPlayerSeated = false
+    private var seqPlayerVisible = true
+    private var sequenceStageText = ""
+    private var currentSpeedKmh = 0
+    private var currentGearLabel = "P"
+    private var smoothedCamX = WorldData.SPAWN_X
+    private var smoothedCamY = WorldData.SPAWN_Y + WorldData.CAMERA_STANDING_Y
+    private var smoothedCamZ = WorldData.SPAWN_Z + 4.4f
+    private var smoothedLookX = WorldData.SPAWN_X
+    private var smoothedLookY = WorldData.SPAWN_Y + 1.4f
+    private var smoothedLookZ = WorldData.SPAWN_Z
+    private var camInitialized = false
+
     private var lastFrameNs = 0L
     private var fpsAccum = 0f
     private var fpsFrames = 0
@@ -348,12 +458,35 @@ class CityGlRenderer(
 
     private fun initTraffic() {
         vehicles.clear()
+        ejectedDrivers.clear()
         val rng = Random(42)
         val stripes = arrayOf(
             floatArrayOf(0.98f, 0.98f, 0.98f),
             floatArrayOf(0.96f, 0.34f, 0.14f),
             floatArrayOf(0.12f, 0.14f, 0.18f),
             floatArrayOf(0.98f, 0.80f, 0.12f)
+        )
+        val driverShirts = arrayOf(
+            floatArrayOf(0.90f, 0.28f, 0.24f),
+            floatArrayOf(0.22f, 0.56f, 0.88f),
+            floatArrayOf(0.95f, 0.72f, 0.18f),
+            floatArrayOf(0.20f, 0.70f, 0.50f),
+            floatArrayOf(0.58f, 0.34f, 0.84f)
+        )
+        val driverPants = arrayOf(
+            floatArrayOf(0.14f, 0.18f, 0.26f),
+            floatArrayOf(0.26f, 0.24f, 0.20f),
+            floatArrayOf(0.18f, 0.24f, 0.34f)
+        )
+        val driverSkins = arrayOf(
+            floatArrayOf(0.86f, 0.67f, 0.52f),
+            floatArrayOf(0.74f, 0.53f, 0.38f),
+            floatArrayOf(0.62f, 0.43f, 0.30f)
+        )
+        val driverCaps = arrayOf(
+            floatArrayOf(0.12f, 0.14f, 0.18f),
+            floatArrayOf(0.88f, 0.32f, 0.14f),
+            floatArrayOf(0.16f, 0.44f, 0.72f)
         )
         var idx = 0
         fun spawnOn(isX: Boolean, laneCoord: Float) {
@@ -365,7 +498,26 @@ class CityGlRenderer(
                 val isAuto = (idx % 3 == 1) // ~1/3 iconic 3-wheel Auto-Rickshaws, ~2/3 sculpted Sports Cars!
                 val spdBase = if (isAuto) 7.5f + rng.nextFloat() * 4.0f else WorldData.CAR_MIN_SPEED + rng.nextFloat() * (WorldData.CAR_MAX_SPEED - WorldData.CAR_MIN_SPEED)
                 val color = if (isAuto) floatArrayOf(0.08f, 0.56f, 0.30f) else WorldData.CAR_COLORS[idx % WorldData.CAR_COLORS.size]
-                vehicles.add(VehicleAgent(isX, isAuto, startPos, actualLane, dir * spdBase, color, stripes[idx % stripes.size]))
+                val vx = if (isX) startPos else actualLane
+                val vz = if (isX) actualLane else startPos
+                val yaw = if (isX) (if (dir > 0f) 90f else -90f) else (if (dir > 0f) 0f else 180f)
+                vehicles.add(
+                    VehicleAgent(
+                        isXAxis = isX,
+                        isAuto = isAuto,
+                        x = vx,
+                        z = vz,
+                        yawDeg = yaw,
+                        speed = spdBase,
+                        cruiseSpeed = spdBase,
+                        color = color,
+                        stripeColor = stripes[idx % stripes.size],
+                        driverShirt = if (isAuto) floatArrayOf(0.18f, 0.58f, 0.34f) else driverShirts[idx % driverShirts.size],
+                        driverPants = driverPants[idx % driverPants.size],
+                        driverSkin = driverSkins[idx % driverSkins.size],
+                        driverCap = if (isAuto) floatArrayOf(0.95f, 0.78f, 0.14f) else driverCaps[idx % driverCaps.size]
+                    )
+                )
                 idx++
             }
         }
@@ -450,12 +602,18 @@ class CityGlRenderer(
         carTailMesh = uploadSimpleMesh(DetailedModels.sportsCarTaillights())
         carTireMesh = uploadSimpleMesh(DetailedModels.wheelTire(0.36f, 0.28f))
         carRimMesh = uploadSimpleMesh(DetailedModels.wheelRim(0.22f, 0.30f))
+        carDoorLeftMesh = uploadSimpleMesh(DetailedModels.sportsCarDoorPanel(1f))
+        carDoorRightMesh = uploadSimpleMesh(DetailedModels.sportsCarDoorPanel(-1f))
+        carDoorGlassLeftMesh = uploadSimpleMesh(DetailedModels.sportsCarDoorGlass(1f))
+        carDoorGlassRightMesh = uploadSimpleMesh(DetailedModels.sportsCarDoorGlass(-1f))
 
         autoBodyMesh = uploadSimpleMesh(DetailedModels.autoBodyGreen())
         autoCanopyMesh = uploadSimpleMesh(DetailedModels.autoCanopyYellow())
         autoFrameMesh = uploadSimpleMesh(DetailedModels.autoFrameMetal())
         autoGlassMesh = uploadSimpleMesh(DetailedModels.autoGlass())
-        autoIntMesh = uploadSimpleMesh(DetailedModels.autoInteriorAndDriver())
+        autoSeatMesh = uploadSimpleMesh(DetailedModels.autoSeatOnly())
+        autoDoorLeftMesh = uploadSimpleMesh(DetailedModels.autoSideDoor(1f))
+        autoDoorRightMesh = uploadSimpleMesh(DetailedModels.autoSideDoor(-1f))
         autoHeadMesh = uploadSimpleMesh(DetailedModels.autoHeadlight())
         autoTailMesh = uploadSimpleMesh(DetailedModels.autoTaillights())
         autoTireMesh = uploadSimpleMesh(DetailedModels.wheelTire(0.26f, 0.18f))
@@ -742,8 +900,21 @@ class CityGlRenderer(
             simTime += dt
             updateAutoCycle(dt)
             updatePlayerLook(consumed.lookX, consumed.lookY)
-            updatePlayerMovement(dt, consumed.jump, consumed.crouchToggle)
+            if (consumed.enterExit) handleEnterExitRequest()
+            if (consumed.horn && vehicleMode == VehicleMode.DRIVING && activeVehicleIndex in vehicles.indices) {
+                val v = vehicles[activeVehicleIndex]
+                v.honkTimer = 0.45f
+                audioManager.playHorn(v.isAuto)
+            }
+            when (vehicleMode) {
+                VehicleMode.ON_FOOT -> updatePlayerMovement(dt, consumed.jump, consumed.crouchToggle)
+                VehicleMode.ENTERING -> updateEnteringSequence(dt)
+                VehicleMode.DRIVING -> updateDrivingVehicle(dt)
+                VehicleMode.EXITING -> updateExitingSequence(dt)
+            }
             updateTraffic(dt)
+            updateEjectedDrivers(dt)
+            updateNearbyVehicle()
             boids.update(dt)
             npcs.update(dt, playerX, playerZ)
             particles.update(dt, playerX, playerY, playerZ, presetIndex)
@@ -772,6 +943,18 @@ class CityGlRenderer(
             emitHudSnapshot()
         }
         if (c.respawn) {
+            if (activeVehicleIndex in vehicles.indices) {
+                vehicles[activeVehicleIndex].isOccupiedByPlayer = false
+                vehicles[activeVehicleIndex].doorAngleDeg = 0f
+            }
+            vehicleMode = VehicleMode.ON_FOOT
+            activeVehicleIndex = -1
+            sequenceStageText = ""
+            currentSpeedKmh = 0
+            currentGearLabel = "P"
+            seqPlayerVisible = true
+            seqPlayerSeated = false
+            input.clearDriveTouchInputs()
             playerX = WorldData.SPAWN_X; playerY = WorldData.SPAWN_Y; playerZ = WorldData.SPAWN_Z
             velX = 0f; velY = 0f; velZ = 0f
             yawDeg = WorldData.SPAWN_YAW_DEG; pitchDeg = 3f
@@ -873,50 +1056,558 @@ class CityGlRenderer(
         currentCamY += ((baseCamY + bob) - currentCamY) * (12f * dt).coerceIn(0f, 1f)
     }
 
+    private fun vehicleForward(v: VehicleAgent): Pair<Float, Float> {
+        val yr = Math.toRadians(v.yawDeg.toDouble())
+        return Pair(sin(yr).toFloat(), cos(yr).toFloat())
+    }
+
+    private fun vehicleSide(v: VehicleAgent): Pair<Float, Float> {
+        val yr = Math.toRadians(v.yawDeg.toDouble())
+        return Pair(cos(yr).toFloat(), -sin(yr).toFloat())
+    }
+
+    private fun vehicleGroundLift(x: Float): Float {
+        return if (x in 38f..86f) 1.48f * sin(((x - 38f) / 48f) * PI).toFloat().coerceAtLeast(0f) else 0f
+    }
+
+    private fun vehicleGroundY(x: Float, z: Float): Float {
+        val bridgeLift = vehicleGroundLift(x)
+        if (bridgeLift > 0.05f) return 0.08f + bridgeLift
+        return if (WorldData.beachDistance(x, z) > 0f) {
+            WorldData.outerTerrainHeight(x, z) + 0.08f
+        } else {
+            0.08f
+        }
+    }
+
+    private fun handleEnterExitRequest() {
+        when (vehicleMode) {
+            VehicleMode.ON_FOOT -> {
+                if (nearbyVehicleIndex in vehicles.indices) {
+                    val v = vehicles[nearbyVehicleIndex]
+                    activeVehicleIndex = nearbyVehicleIndex
+                    v.isAiControlled = false
+                    v.braking = true
+                    val (sx, sz) = vehicleSide(v)
+                    val dx = playerX - v.x
+                    val dz = playerZ - v.z
+                    enterSide = if (dx * sx + dz * sz >= 0f) 1f else -1f
+                    v.doorSide = enterSide
+                    seqTimer = 0f
+                    doorSoundPlayed = false
+                    ejectTriggered = false
+                    doorCloseSoundPlayed = false
+                    seqStartPlayerX = playerX
+                    seqStartPlayerY = playerY
+                    seqStartPlayerZ = playerZ
+                    seqStartPlayerYaw = 180f - yawDeg
+                    seqPlayerVisualX = playerX
+                    seqPlayerVisualY = playerY
+                    seqPlayerVisualZ = playerZ
+                    seqPlayerVisualYaw = seqStartPlayerYaw
+                    seqPlayerSeated = false
+                    seqPlayerVisible = true
+                    isCrouching = false
+                    isSprinting = false
+                    velX = 0f; velY = 0f; velZ = 0f
+                    vehicleMode = VehicleMode.ENTERING
+                    sequenceStageText = "OPENING DOOR"
+                    emitHudSnapshot()
+                }
+            }
+            VehicleMode.DRIVING -> {
+                if (activeVehicleIndex in vehicles.indices) {
+                    val v = vehicles[activeVehicleIndex]
+                    v.braking = true
+                    input.clearDriveTouchInputs()
+                    val (sx, sz) = vehicleSide(v)
+                    // Prefer the last entered side, fall back to opposite side if blocked by wall
+                    val sideOffset = if (v.isAuto) 1.55f else 2.05f
+                    val candA = collision.resolveWalls(v.x + sx * enterSide * sideOffset, playerY, v.z + sz * enterSide * sideOffset, WorldData.PLAYER_RADIUS, WorldData.STANDING_HEIGHT)
+                    val distASq = (candA.first - (v.x + sx * enterSide * sideOffset)).let { it * it } + (candA.second - (v.z + sz * enterSide * sideOffset)).let { it * it }
+                    if (distASq > 0.35f) enterSide = -enterSide
+                    v.doorSide = enterSide
+                    seqTimer = 0f
+                    doorSoundPlayed = false
+                    doorCloseSoundPlayed = false
+                    seqPlayerSeated = true
+                    seqPlayerVisible = true
+                    vehicleMode = VehicleMode.EXITING
+                    sequenceStageText = "OPENING DOOR"
+                    emitHudSnapshot()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun updateEnteringSequence(dt: Float) {
+        if (activeVehicleIndex !in vehicles.indices) {
+            vehicleMode = VehicleMode.ON_FOOT
+            return
+        }
+        val v = vehicles[activeVehicleIndex]
+        val (fx, fz) = vehicleForward(v)
+        val (sx, sz) = vehicleSide(v)
+        // Smoothly brake vehicle to a full stop so player boards cleanly
+        v.speed *= (1f - (dt * 7.5f).coerceIn(0f, 1f))
+        if (abs(v.speed) < 0.08f) v.speed = 0f
+        v.x += fx * v.speed * dt
+        v.z += fz * v.speed * dt
+        v.wheelAngleDeg = (v.wheelAngleDeg + abs(v.speed) * dt * 160f) % 360f
+
+        val doorOffsetSide = if (v.isAuto) 1.28f else 1.62f
+        val doorOffsetFwd = if (v.isAuto) 0.05f else -0.05f
+        val doorSpotX = v.x + sx * enterSide * doorOffsetSide + fx * doorOffsetFwd
+        val doorSpotZ = v.z + sz * enterSide * doorOffsetSide + fz * doorOffsetFwd
+        val seatSpotX = v.x + fx * (if (v.isAuto) 0.14f else -0.08f)
+        val seatSpotZ = v.z + fz * (if (v.isAuto) 0.14f else -0.08f)
+        val groundY = vehicleGroundY(v.x, v.z) - 0.06f
+
+        seqTimer += dt
+        val faceDoorYaw = Math.toDegrees(kotlin.math.atan2((-sx * enterSide).toDouble(), (-sz * enterSide).toDouble())).toFloat()
+
+        when {
+            // Stage 1: Approach door handle (0.00 -> 0.35s)
+            seqTimer < 0.35f -> {
+                val t = (seqTimer / 0.35f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                seqPlayerVisualX = seqStartPlayerX + (doorSpotX - seqStartPlayerX) * sm
+                seqPlayerVisualZ = seqStartPlayerZ + (doorSpotZ - seqStartPlayerZ) * sm
+                seqPlayerVisualY = seqStartPlayerY + (groundY - seqStartPlayerY) * sm
+                seqPlayerVisualYaw = faceDoorYaw
+                playerWalkPhase += dt * 9f
+                seqPlayerSeated = false
+                v.doorAngleDeg = 0f
+                sequenceStageText = "APPROACHING"
+            }
+            // Stage 2: Open door smoothly (0.35 -> 0.85s)
+            seqTimer < 0.85f -> {
+                if (!doorSoundPlayed) {
+                    doorSoundPlayed = true
+                    audioManager.playDoorOpen()
+                }
+                val t = ((seqTimer - 0.35f) / 0.50f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                v.doorAngleDeg = sm * 74f
+                seqPlayerVisualX = doorSpotX
+                seqPlayerVisualZ = doorSpotZ
+                seqPlayerVisualY = groundY
+                seqPlayerVisualYaw = faceDoorYaw
+                playerWalkPhase *= 0.82f
+                seqPlayerSeated = false
+                sequenceStageText = "OPENING DOOR"
+            }
+            // Stage 3: Pull & throw the driver out onto the road! (0.85 -> 1.45s)
+            seqTimer < 1.45f -> {
+                v.doorAngleDeg = 74f
+                seqPlayerVisualX = doorSpotX
+                seqPlayerVisualZ = doorSpotZ
+                seqPlayerVisualY = groundY
+                seqPlayerVisualYaw = faceDoorYaw
+                seqPlayerSeated = false
+                if (!ejectTriggered) {
+                    ejectTriggered = true
+                    if (v.hasDriver) {
+                        v.hasDriver = false
+                        val outX = sx * enterSide
+                        val outZ = sz * enterSide
+                        ejectedDrivers.add(
+                            EjectedDriver(
+                                x = doorSpotX + outX * 0.25f,
+                                y = groundY + 0.35f,
+                                z = doorSpotZ + outZ * 0.25f,
+                                vx = outX * 5.6f - fx * 1.1f,
+                                vy = 3.2f,
+                                vz = outZ * 5.6f - fz * 1.1f,
+                                yawDeg = faceDoorYaw + 180f,
+                                rollDeg = 18f * enterSide,
+                                rollVel = 240f * enterSide,
+                                shirt = v.driverShirt,
+                                pants = v.driverPants,
+                                skin = v.driverSkin,
+                                cap = v.driverCap
+                            )
+                        )
+                        particles.emitFootstepDust(doorSpotX, groundY, doorSpotZ)
+                        audioManager.playThrowThud()
+                    }
+                }
+                playerWalkPhase = sin((seqTimer - 0.85f) * 14f) * 1.1f
+                sequenceStageText = if (ejectTriggered) "EJECTING DRIVER" else "GRABBING DRIVER"
+            }
+            // Stage 4: Climb inside & sit down (1.45 -> 1.95s)
+            seqTimer < 1.95f -> {
+                val t = ((seqTimer - 1.45f) / 0.50f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                v.doorAngleDeg = 74f
+                seqPlayerVisualX = doorSpotX + (seatSpotX - doorSpotX) * sm
+                seqPlayerVisualZ = doorSpotZ + (seatSpotZ - doorSpotZ) * sm
+                val seatY = groundY + (if (v.isAuto) 0.16f else -0.05f)
+                seqPlayerVisualY = groundY + (seatY - groundY) * sm
+                seqPlayerVisualYaw = v.yawDeg
+                seqPlayerSeated = t > 0.45f
+                sequenceStageText = "GETTING IN"
+            }
+            // Stage 5: Close the door shut! (1.95 -> 2.35s)
+            seqTimer < 2.35f -> {
+                val t = ((seqTimer - 1.95f) / 0.40f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                v.doorAngleDeg = (1f - sm) * 74f
+                seqPlayerVisualX = seatSpotX
+                seqPlayerVisualZ = seatSpotZ
+                seqPlayerVisualY = groundY + (if (v.isAuto) 0.16f else -0.05f)
+                seqPlayerVisualYaw = v.yawDeg
+                seqPlayerSeated = true
+                if (!doorCloseSoundPlayed && t > 0.82f) {
+                    doorCloseSoundPlayed = true
+                    audioManager.playDoorSlam()
+                }
+                sequenceStageText = "CLOSING DOOR"
+            }
+            // Ready to drive!
+            else -> {
+                v.doorAngleDeg = 0f
+                v.isOccupiedByPlayer = true
+                v.braking = false
+                v.speed = 0f
+                vehicleMode = VehicleMode.DRIVING
+                sequenceStageText = ""
+                hasMoved = true
+                playerX = v.x
+                playerZ = v.z
+                playerY = vehicleGroundY(v.x, v.z)
+                yawDeg = 180f - v.yawDeg
+                pitchDeg = 6f
+                emitHudSnapshot()
+            }
+        }
+        playerX = seqPlayerVisualX
+        playerZ = seqPlayerVisualZ
+    }
+
+    private fun updateExitingSequence(dt: Float) {
+        if (activeVehicleIndex !in vehicles.indices) {
+            vehicleMode = VehicleMode.ON_FOOT
+            return
+        }
+        val v = vehicles[activeVehicleIndex]
+        val (fx, fz) = vehicleForward(v)
+        val (sx, sz) = vehicleSide(v)
+        v.speed *= (1f - (dt * 8.0f).coerceIn(0f, 1f))
+        if (abs(v.speed) < 0.08f) v.speed = 0f
+        v.x += fx * v.speed * dt
+        v.z += fz * v.speed * dt
+        v.braking = true
+        currentSpeedKmh = (abs(v.speed) * 3.6f).toInt()
+        currentGearLabel = "P"
+
+        val seatSpotX = v.x + fx * (if (v.isAuto) 0.14f else -0.08f)
+        val seatSpotZ = v.z + fz * (if (v.isAuto) 0.14f else -0.08f)
+        val rawOutX = v.x + sx * enterSide * (if (v.isAuto) 1.50f else 1.98f)
+        val rawOutZ = v.z + sz * enterSide * (if (v.isAuto) 1.50f else 1.98f)
+        val safeOut = collision.resolveWalls(rawOutX, playerY, rawOutZ, WorldData.PLAYER_RADIUS, WorldData.STANDING_HEIGHT)
+        val groundY = collision.queryGroundHeight(safeOut.first, safeOut.second, vehicleGroundY(v.x, v.z), 0.9f)
+        val safeGroundY = if (groundY.isFinite()) groundY else vehicleGroundY(v.x, v.z) - 0.06f
+
+        seqTimer += dt
+        val faceOutYaw = Math.toDegrees(kotlin.math.atan2((sx * enterSide).toDouble(), (sz * enterSide).toDouble())).toFloat()
+
+        when {
+            // Stage 1: Swing door open (0.00 -> 0.35s)
+            seqTimer < 0.35f -> {
+                if (!doorSoundPlayed) {
+                    doorSoundPlayed = true
+                    audioManager.playDoorOpen()
+                }
+                val t = (seqTimer / 0.35f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                v.doorAngleDeg = sm * 74f
+                v.isOccupiedByPlayer = false
+                seqPlayerSeated = true
+                seqPlayerVisualX = seatSpotX
+                seqPlayerVisualZ = seatSpotZ
+                seqPlayerVisualY = safeGroundY + (if (v.isAuto) 0.16f else -0.05f)
+                seqPlayerVisualYaw = v.yawDeg
+                sequenceStageText = "OPENING DOOR"
+            }
+            // Stage 2: Step out onto road (0.35 -> 0.72s)
+            seqTimer < 0.72f -> {
+                val t = ((seqTimer - 0.35f) / 0.37f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                v.doorAngleDeg = 74f
+                seqPlayerSeated = t < 0.30f
+                seqPlayerVisualX = seatSpotX + (safeOut.first - seatSpotX) * sm
+                seqPlayerVisualZ = seatSpotZ + (safeOut.second - seatSpotZ) * sm
+                seqPlayerVisualY = safeGroundY
+                seqPlayerVisualYaw = faceOutYaw
+                playerWalkPhase += dt * 8f
+                sequenceStageText = "STEPPING OUT"
+            }
+            // Stage 3: Shut door (0.72 -> 1.02s)
+            seqTimer < 1.02f -> {
+                val t = ((seqTimer - 0.72f) / 0.30f).coerceIn(0f, 1f)
+                val sm = t * t * (3f - 2f * t)
+                v.doorAngleDeg = (1f - sm) * 74f
+                seqPlayerSeated = false
+                seqPlayerVisualX = safeOut.first
+                seqPlayerVisualZ = safeOut.second
+                seqPlayerVisualY = safeGroundY
+                seqPlayerVisualYaw = faceOutYaw
+                playerWalkPhase *= 0.8f
+                if (!doorCloseSoundPlayed && t > 0.80f) {
+                    doorCloseSoundPlayed = true
+                    audioManager.playDoorSlam()
+                }
+                sequenceStageText = "CLOSING DOOR"
+            }
+            else -> {
+                v.doorAngleDeg = 0f
+                v.speed = 0f
+                v.braking = false
+                v.isOccupiedByPlayer = false
+                v.isAiControlled = false // stays parked right where player left it!
+                playerX = safeOut.first
+                playerZ = safeOut.second
+                playerY = safeGroundY
+                yawDeg = 180f - v.yawDeg
+                pitchDeg = 3f
+                velX = 0f; velY = 0f; velZ = 0f
+                isGrounded = true
+                vehicleMode = VehicleMode.ON_FOOT
+                activeVehicleIndex = -1
+                sequenceStageText = ""
+                currentSpeedKmh = 0
+                currentGearLabel = "P"
+                emitHudSnapshot()
+            }
+        }
+    }
+
+    private fun updateDrivingVehicle(dt: Float) {
+        if (activeVehicleIndex !in vehicles.indices) {
+            vehicleMode = VehicleMode.ON_FOOT
+            return
+        }
+        val v = vehicles[activeVehicleIndex]
+        val throttle = input.driveThrottle || input.kbForward.get()
+        val brake = input.driveBrake || input.kbBack.get()
+        val steerL = input.driveSteerLeft || input.kbLeft.get()
+        val steerR = input.driveSteerRight || input.kbRight.get()
+        val handbrake = input.driveHandbrake || input.kbHandbrake.get()
+
+        val maxFwd = if (v.isAuto) 19.5f else 31.0f // ~70 km/h auto, ~112 km/h sports car!
+        val maxRev = if (v.isAuto) -8.5f else -11.5f
+        val accel = if (v.isAuto) 11.5f else 18.5f
+        val brakeDecel = 26.0f
+
+        v.braking = brake || handbrake
+
+        when {
+            handbrake -> {
+                val drag = (brakeDecel * 1.15f * dt)
+                v.speed = if (abs(v.speed) <= drag) 0f else v.speed - kotlin.math.sign(v.speed) * drag
+            }
+            throttle -> {
+                hasMoved = true
+                v.speed = (v.speed + accel * dt).coerceAtMost(maxFwd)
+            }
+            brake -> {
+                hasMoved = true
+                if (v.speed > 0.6f) {
+                    v.speed = (v.speed - brakeDecel * dt).coerceAtLeast(0f)
+                } else {
+                    v.speed = (v.speed - accel * 0.72f * dt).coerceAtLeast(maxRev)
+                }
+            }
+            else -> {
+                // Smooth natural coasting drag
+                val coast = 6.2f * dt
+                v.speed = if (abs(v.speed) <= coast) 0f else v.speed - kotlin.math.sign(v.speed) * coast
+            }
+        }
+
+        // Front-wheel visual steering + speed-sensitive turning
+        val steerTarget = (if (steerL) 1f else 0f) - (if (steerR) 1f else 0f)
+        val targetWheelAngle = steerTarget * 28f
+        v.steerAngleDeg += (targetWheelAngle - v.steerAngleDeg) * (10f * dt).coerceIn(0f, 1f)
+
+        val speedFactor = (abs(v.speed) / 4.2f).coerceIn(0f, 1f)
+        val highSpeedEase = 1f - (abs(v.speed) / 48f).coerceIn(0f, 0.35f)
+        val turnSign = if (v.speed >= -0.05f) 1f else -1f
+        val turnRate = if (v.isAuto) 108f else 88f
+        v.yawDeg = (v.yawDeg + steerTarget * turnSign * turnRate * speedFactor * highSpeedEase * dt) % 360f
+
+        val (fx, fz) = vehicleForward(v)
+        val nextX = v.x + fx * v.speed * dt
+        val nextZ = v.z + fz * v.speed * dt
+        val carRadius = if (v.isAuto) 1.05f else 1.38f
+        val resolved = collision.resolveWalls(nextX, vehicleGroundY(v.x, v.z), nextZ, carRadius, 1.4f)
+        val blockedDistSq = (resolved.first - nextX).let { it * it } + (resolved.second - nextZ).let { it * it }
+        if (blockedDistSq > 0.015f) {
+            // Soft bump slowdown when grazing walls/trees/buildings
+            v.speed *= 0.42f
+        }
+        v.x = resolved.first
+        v.z = resolved.second
+        v.wheelAngleDeg = (v.wheelAngleDeg + v.speed * dt * (if (v.isAuto) 210f else 160f)) % 360f
+
+        // Keep player synced to car for minimap, districts, orbs & shadow camera
+        playerX = v.x
+        playerZ = v.z
+        playerY = vehicleGroundY(v.x, v.z)
+        yawDeg = 180f - v.yawDeg
+
+        currentSpeedKmh = (abs(v.speed) * 3.6f).toInt()
+        currentGearLabel = when {
+            v.speed > 0.3f -> "D"
+            v.speed < -0.3f -> "R"
+            else -> "N"
+        }
+
+        // Subtle engine pulse audio while driving
+        engineSoundAccum += dt
+        val interval = (0.28f - (abs(v.speed) / maxFwd) * 0.16f).coerceIn(0.11f, 0.28f)
+        if (abs(v.speed) > 0.8f && engineSoundAccum >= interval) {
+            engineSoundAccum = 0f
+            audioManager.playEnginePulse(abs(v.speed) / maxFwd)
+        }
+
+        // Exhaust smoke burst under throttle
+        v.exhaustTimer += dt
+        if (v.exhaustTimer >= (if (throttle) 0.08f else 0.28f)) {
+            v.exhaustTimer = 0f
+            particles.emitExhaust(v.x, vehicleGroundLift(v.x) + 0.12f, v.z, fx, fz, v.isAuto)
+        }
+    }
+
+    private fun updateEjectedDrivers(dt: Float) {
+        val it = ejectedDrivers.iterator()
+        while (it.hasNext()) {
+            val d = it.next()
+            d.age += dt
+            if (!d.grounded) {
+                d.vy += -18f * dt
+                d.x += d.vx * dt
+                d.y += d.vy * dt
+                d.z += d.vz * dt
+                d.rollDeg += d.rollVel * dt
+                val gy = WorldData.outerTerrainHeight(d.x, d.z)
+                if (d.y <= gy) {
+                    d.y = gy
+                    d.vy = 0f
+                    d.vx *= 0.28f
+                    d.vz *= 0.28f
+                    d.rollDeg = if (d.rollVel >= 0f) 86f else -86f
+                    d.rollVel = 0f
+                    d.grounded = true
+                    d.landedAt = d.age
+                    particles.emitFootstepDust(d.x, d.y, d.z)
+                    audioManager.playThrowThud()
+                }
+            } else {
+                val sinceLand = d.age - d.landedAt
+                // Slide briefly after landing
+                d.x += d.vx * dt
+                d.z += d.vz * dt
+                d.vx *= (1f - (dt * 6f).coerceIn(0f, 1f))
+                d.vz *= (1f - (dt * 6f).coerceIn(0f, 1f))
+                if (sinceLand > 1.8f) {
+                    // Stand up and walk away frustrated!
+                    d.rollDeg += (0f - d.rollDeg) * (dt * 5.5f).coerceIn(0f, 1f)
+                    if (sinceLand > 2.35f) {
+                        val yr = Math.toRadians(d.yawDeg.toDouble())
+                        val wx = sin(yr).toFloat()
+                        val wz = cos(yr).toFloat()
+                        val safe = collision.resolveWalls(d.x + wx * 2.2f * dt, d.y, d.z + wz * 2.2f * dt, 0.35f, 1.7f)
+                        d.x = safe.first
+                        d.z = safe.second
+                        d.walkPhase += dt * 7.5f
+                    }
+                }
+            }
+            val safePos = WorldData.clampToIsland(d.x, d.z)
+            d.x = safePos.first; d.z = safePos.second
+            if (d.age > 11.5f) it.remove()
+        }
+    }
+
+    private fun updateNearbyVehicle() {
+        if (vehicleMode != VehicleMode.ON_FOOT) {
+            nearbyVehicleIndex = -1
+            nearbyVehicleDist = 99f
+            return
+        }
+        var bestIdx = -1
+        var bestDist = 4.9f
+        for (i in vehicles.indices) {
+            val v = vehicles[i]
+            val dx = playerX - v.x
+            val dz = playerZ - v.z
+            val d = sqrt(dx * dx + dz * dz)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        nearbyVehicleIndex = bestIdx
+        nearbyVehicleDist = bestDist
+    }
+
     private fun updateTraffic(dt: Float) {
-        for (v in vehicles) {
-            v.pos += v.speed * dt
-            if (v.pos > WorldData.CAR_WRAP_BOUND) v.pos = -WorldData.CAR_WRAP_BOUND
-            if (v.pos < -WorldData.CAR_WRAP_BOUND) v.pos = WorldData.CAR_WRAP_BOUND
+        for (i in vehicles.indices) {
+            val v = vehicles[i]
+            if (v.honkTimer > 0f) v.honkTimer = (v.honkTimer - dt).coerceAtLeast(0f)
+            if (!v.isAiControlled || i == activeVehicleIndex) continue
+
+            val (fx, fz) = vehicleForward(v)
+            v.x += fx * v.speed * dt
+            v.z += fz * v.speed * dt
+
+            // Wrap seamlessly at island coastal ring road
+            if (v.isXAxis) {
+                if (v.x > WorldData.CAR_WRAP_BOUND) v.x = -WorldData.CAR_WRAP_BOUND
+                if (v.x < -WorldData.CAR_WRAP_BOUND) v.x = WorldData.CAR_WRAP_BOUND
+            } else {
+                if (v.z > WorldData.CAR_WRAP_BOUND) v.z = -WorldData.CAR_WRAP_BOUND
+                if (v.z < -WorldData.CAR_WRAP_BOUND) v.z = WorldData.CAR_WRAP_BOUND
+            }
             v.wheelAngleDeg = (v.wheelAngleDeg + abs(v.speed) * dt * (if (v.isAuto) 210f else 160f)) % 360f
 
-            val x = if (v.isXAxis) v.pos else v.laneCoord
-            val z = if (v.isXAxis) v.laneCoord else v.pos
-
-            // Exhaust smoke puffs for nearby vehicles
+            // Exhaust smoke puffs for nearby AI vehicles
             v.exhaustTimer += dt
             if (v.exhaustTimer >= 0.24f) {
                 v.exhaustTimer = 0f
-                val dxP = x - playerX; val dzP = z - playerZ
+                val dxP = v.x - playerX; val dzP = v.z - playerZ
                 if (dxP * dxP + dzP * dzP < 48f * 48f) {
-                    val dirX = if (v.isXAxis) (if (v.speed > 0f) 1f else -1f) else 0f
-                    val dirZ = if (!v.isXAxis) (if (v.speed > 0f) 1f else -1f) else 0f
-                    particles.emitExhaust(x, 0.12f, z, dirX, dirZ, v.isAuto)
+                    particles.emitExhaust(v.x, 0.12f, v.z, fx, fz, v.isAuto)
                 }
             }
 
-            // Vehicle-oriented bump pushback + wall resolution so player never gets shoved inside buildings
-            val dx = playerX - x; val dz = playerZ - z
-            val halfLen = if (v.isAuto) 1.65f else 2.45f
-            val halfWid = if (v.isAuto) 1.05f else 1.25f
-            val ex = if (v.isXAxis) halfLen else halfWid
-            val ez = if (v.isXAxis) halfWid else halfLen
-            if (abs(dx) < ex + WorldData.PLAYER_RADIUS && abs(dz) < ez + WorldData.PLAYER_RADIUS && playerY < 2.2f) {
-                val pushX: Float
-                val pushZ: Float
-                if (v.isXAxis) {
-                    pushX = 0f
-                    pushZ = if (dz >= 0f) 1f else -1f
-                } else {
-                    pushX = if (dx >= 0f) 1f else -1f
-                    pushZ = 0f
+            // Gentle pushback only when player is walking right into a moving AI car
+            if (vehicleMode == VehicleMode.ON_FOOT) {
+                val dx = playerX - v.x; val dz = playerZ - v.z
+                val halfLen = if (v.isAuto) 1.65f else 2.45f
+                val halfWid = if (v.isAuto) 1.05f else 1.25f
+                val ex = if (v.isXAxis) halfLen else halfWid
+                val ez = if (v.isXAxis) halfWid else halfLen
+                if (abs(dx) < ex + WorldData.PLAYER_RADIUS && abs(dz) < ez + WorldData.PLAYER_RADIUS && playerY < 2.2f) {
+                    val pushX: Float
+                    val pushZ: Float
+                    if (v.isXAxis) {
+                        pushX = 0f
+                        pushZ = if (dz >= 0f) 1f else -1f
+                    } else {
+                        pushX = if (dx >= 0f) 1f else -1f
+                        pushZ = 0f
+                    }
+                    val safe = collision.resolveWalls(playerX + pushX * 1.4f, playerY, playerZ + pushZ * 1.4f, WorldData.PLAYER_RADIUS, currentHeight)
+                    playerX = safe.first; playerZ = safe.second
+                    velX += pushX * 4.5f; velZ += pushZ * 4.5f
+                    velY = 1.6f
+                    isGrounded = false
+                    audioManager.playJump()
                 }
-                val safe = collision.resolveWalls(playerX + pushX * 1.4f, playerY, playerZ + pushZ * 1.4f, WorldData.PLAYER_RADIUS, currentHeight)
-                playerX = safe.first; playerZ = safe.second
-                velX += pushX * 5.2f; velZ += pushZ * 5.2f
-                velY = 1.8f
-                isGrounded = false
-                audioManager.playJump()
             }
         }
     }
@@ -958,20 +1649,87 @@ class CityGlRenderer(
         val preset = WorldData.PRESETS[presetIndex]
         val isSunset = if (presetIndex == 1) 1 else 0
 
-        // Compute camera position (1P or Third-Person over-shoulder showcase!)
+        // Compute camera position based on ON_FOOT / ENTERING / DRIVING / EXITING state
         val yr = Math.toRadians(yawDeg.toDouble())
         val pr = Math.toRadians(pitchDeg.toDouble())
-        val lookX = (cos(pr) * sin(yr)).toFloat()
-        val lookY = sin(pr).toFloat()
-        val lookZ = (-cos(pr) * cos(yr)).toFloat()
+        var camX: Float
+        var camY: Float
+        var camZ: Float
+        var lookX: Float
+        var lookY: Float
+        var lookZ: Float
 
-        val camDist = if (input.isThirdPerson) 4.4f else 0f
-        var camX = playerX - lookX * camDist
-        var camY = (playerY + currentCamY + (if (input.isThirdPerson) 0.55f else 0f) - lookY * (camDist * 0.55f)).coerceAtLeast(playerY + 0.55f)
-        var camZ = playerZ - lookZ * camDist
-        if (input.isThirdPerson) {
-            val safe = collision.resolveWalls(camX, playerY, camZ, 0.35f, 0.5f)
-            camX = safe.first; camZ = safe.second
+        if ((vehicleMode == VehicleMode.ENTERING || vehicleMode == VehicleMode.EXITING) && activeVehicleIndex in vehicles.indices) {
+            // Cinematic side-angle showcase framing the swinging door, player & ejected driver!
+            val v = vehicles[activeVehicleIndex]
+            val (fx, fz) = vehicleForward(v)
+            val (sx, sz) = vehicleSide(v)
+            val targetCamX = v.x + sx * enterSide * 5.6f - fx * 2.1f
+            val targetCamY = vehicleGroundY(v.x, v.z) + 2.35f
+            val targetCamZ = v.z + sz * enterSide * 5.6f - fz * 2.1f
+            val targetLookX = v.x + sx * enterSide * 0.45f
+            val targetLookY = vehicleGroundY(v.x, v.z) + 1.05f
+            val targetLookZ = v.z + sz * enterSide * 0.45f
+            val blend = 0.14f
+            if (!camInitialized) {
+                smoothedCamX = targetCamX; smoothedCamY = targetCamY; smoothedCamZ = targetCamZ
+                smoothedLookX = targetLookX; smoothedLookY = targetLookY; smoothedLookZ = targetLookZ
+                camInitialized = true
+            } else {
+                smoothedCamX += (targetCamX - smoothedCamX) * blend
+                smoothedCamY += (targetCamY - smoothedCamY) * blend
+                smoothedCamZ += (targetCamZ - smoothedCamZ) * blend
+                smoothedLookX += (targetLookX - smoothedLookX) * blend
+                smoothedLookY += (targetLookY - smoothedLookY) * blend
+                smoothedLookZ += (targetLookZ - smoothedLookZ) * blend
+            }
+            camX = smoothedCamX; camY = smoothedCamY; camZ = smoothedCamZ
+            val dx = smoothedLookX - camX; val dy = smoothedLookY - camY; val dz = smoothedLookZ - camZ
+            val dLen = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.001f)
+            lookX = dx / dLen; lookY = dy / dLen; lookZ = dz / dLen
+        } else if (vehicleMode == VehicleMode.DRIVING && activeVehicleIndex in vehicles.indices) {
+            val v = vehicles[activeVehicleIndex]
+            val (fx, fz) = vehicleForward(v)
+            val gy = vehicleGroundY(v.x, v.z)
+            if (input.isThirdPerson) {
+                val chaseDist = (if (v.isAuto) 5.6f else 6.8f) + (abs(v.speed) / 30f) * 1.4f
+                val targetCamX = v.x - fx * chaseDist
+                val targetCamY = gy + (if (v.isAuto) 2.85f else 2.55f)
+                val targetCamZ = v.z - fz * chaseDist
+                val safeCam = collision.resolveWalls(targetCamX, gy, targetCamZ, 0.45f, 0.6f)
+                val blend = 0.16f
+                smoothedCamX += (safeCam.first - smoothedCamX) * blend
+                smoothedCamY += (targetCamY - smoothedCamY) * blend
+                smoothedCamZ += (safeCam.second - smoothedCamZ) * blend
+                camX = smoothedCamX; camY = smoothedCamY; camZ = smoothedCamZ
+                val tx = v.x + fx * 3.5f; val ty = gy + 1.15f; val tz = v.z + fz * 3.5f
+                val dx = tx - camX; val dy = ty - camY; val dz = tz - camZ
+                val dLen = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.001f)
+                lookX = dx / dLen; lookY = dy / dLen; lookZ = dz / dLen
+            } else {
+                // Crisp driver cockpit/windshield 1P view!
+                camX = v.x + fx * (if (v.isAuto) 0.42f else 0.12f)
+                camY = gy + (if (v.isAuto) 1.56f else 1.24f)
+                camZ = v.z + fz * (if (v.isAuto) 0.42f else 0.12f)
+                lookX = fx; lookY = -0.04f; lookZ = fz
+                smoothedCamX = camX; smoothedCamY = camY; smoothedCamZ = camZ
+            }
+            camInitialized = true
+        } else {
+            lookX = (cos(pr) * sin(yr)).toFloat()
+            lookY = sin(pr).toFloat()
+            lookZ = (-cos(pr) * cos(yr)).toFloat()
+
+            val camDist = if (input.isThirdPerson) 4.4f else 0f
+            camX = playerX - lookX * camDist
+            camY = (playerY + currentCamY + (if (input.isThirdPerson) 0.55f else 0f) - lookY * (camDist * 0.55f)).coerceAtLeast(playerY + 0.55f)
+            camZ = playerZ - lookZ * camDist
+            if (input.isThirdPerson) {
+                val safe = collision.resolveWalls(camX, playerY, camZ, 0.35f, 0.5f)
+                camX = safe.first; camZ = safe.second
+            }
+            smoothedCamX = camX; smoothedCamY = camY; smoothedCamZ = camZ
+            camInitialized = true
         }
 
         // 1. Directional Sun Shadow Map Pass (1024x1024 depth FBO)
@@ -1147,18 +1905,53 @@ class CityGlRenderer(
         // Articulated NPC Pedestrians
         drawNpcCharacters(activeVp)
 
-        // Visible Articulated Player Character in 3P mode (fixed 180f - yawDeg rotation!)
-        if (input.isThirdPerson && drawFx) {
-            drawHumanCharacter(
-                activeVp, playerX, playerY, playerZ,
-                180f - yawDeg, playerWalkPhase, isCrouching,
-                shirt = floatArrayOf(0.96f, 0.96f, 0.98f), // Velocity white/orange racing jacket
-                pants = floatArrayOf(0.11f, 0.14f, 0.20f),
-                skin = floatArrayOf(0.86f, 0.67f, 0.52f),
-                cap = floatArrayOf(0.95f, 0.32f, 0.12f),
-                withBackpack = true
-            )
+        // Visible Articulated Player Character (always visible during ENTERING/EXITING animation!)
+        if (drawFx) {
+            when (vehicleMode) {
+                VehicleMode.ON_FOOT -> if (input.isThirdPerson) {
+                    drawHumanCharacter(
+                        activeVp, playerX, playerY, playerZ,
+                        180f - yawDeg, playerWalkPhase, isCrouching,
+                        shirt = floatArrayOf(0.96f, 0.96f, 0.98f), // Velocity white/orange racing jacket
+                        pants = floatArrayOf(0.11f, 0.14f, 0.20f),
+                        skin = floatArrayOf(0.86f, 0.67f, 0.52f),
+                        cap = floatArrayOf(0.95f, 0.32f, 0.12f),
+                        withBackpack = true
+                    )
+                }
+                VehicleMode.ENTERING, VehicleMode.EXITING -> if (seqPlayerVisible) {
+                    drawHumanCharacter(
+                        activeVp, seqPlayerVisualX, seqPlayerVisualY, seqPlayerVisualZ,
+                        seqPlayerVisualYaw, playerWalkPhase, false,
+                        shirt = floatArrayOf(0.96f, 0.96f, 0.98f),
+                        pants = floatArrayOf(0.11f, 0.14f, 0.20f),
+                        skin = floatArrayOf(0.86f, 0.67f, 0.52f),
+                        cap = floatArrayOf(0.95f, 0.32f, 0.12f),
+                        withBackpack = true,
+                        seated = seqPlayerSeated
+                    )
+                }
+                VehicleMode.DRIVING -> if (input.isThirdPerson && activeVehicleIndex in vehicles.indices) {
+                    val v = vehicles[activeVehicleIndex]
+                    if (v.isAuto) {
+                        val (fx, fz) = vehicleForward(v)
+                        drawHumanCharacter(
+                            activeVp, v.x + fx * 0.14f, vehicleGroundY(v.x, v.z) + 0.16f, v.z + fz * 0.14f,
+                            v.yawDeg, 0f, false,
+                            shirt = floatArrayOf(0.96f, 0.96f, 0.98f),
+                            pants = floatArrayOf(0.11f, 0.14f, 0.20f),
+                            skin = floatArrayOf(0.86f, 0.67f, 0.52f),
+                            cap = floatArrayOf(0.95f, 0.32f, 0.12f),
+                            withBackpack = true,
+                            seated = true
+                        )
+                    }
+                }
+            }
         }
+
+        // Ejected NPC drivers tumbling & getting up from the asphalt
+        drawEjectedDrivers(activeVp)
 
         // Glowing City & Pier Orbs
         drawCollectibleOrbs(activeVp, preset.emissiveBoost)
@@ -1271,7 +2064,7 @@ class CityGlRenderer(
         GLES30.glUniform1i(uUseTex, 0)
         GLES30.glUniform1i(uWaterMode, 0)
         val hGlow = 0.85f + emissiveBoost * 1.15f
-        val tGlow = 0.70f + emissiveBoost * 0.95f
+        val tGlowBase = 0.70f + emissiveBoost * 0.95f
 
         val carWheelPos = arrayOf(
             floatArrayOf(-0.98f, 0.36f, 1.32f), floatArrayOf(0.98f, 0.36f, 1.32f),
@@ -1283,17 +2076,19 @@ class CityGlRenderer(
         )
 
         for (v in vehicles) {
-            val x = if (v.isXAxis) v.pos else v.laneCoord
-            val z = if (v.isXAxis) v.laneCoord else v.pos
-            val rotY = if (v.isXAxis) (if (v.speed > 0f) 90f else -90f) else (if (v.speed > 0f) 0f else 180f)
-            val lift = if (x in 38f..86f) 1.48f * sin(((x - 38f) / 48f) * PI).toFloat().coerceAtLeast(0f) else 0f
+            val gy = vehicleGroundY(v.x, v.z)
+            val tGlow = if (v.braking) tGlowBase * 2.15f else tGlowBase
+            val hornBoost = if (v.honkTimer > 0f) 1.85f else 1.0f
 
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, x, 0.08f + lift, z)
-            Matrix.rotateM(modelMatrix, 0, rotY, 0f, 1f, 0f)
+            Matrix.translateM(modelMatrix, 0, v.x, gy, v.z)
+            Matrix.rotateM(modelMatrix, 0, v.yawDeg, 0f, 1f, 0f)
             Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
             GLES30.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
             GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+
+            val leftAngle = if (v.doorSide > 0f) -v.doorAngleDeg else 0f
+            val rightAngle = if (v.doorSide < 0f) v.doorAngleDeg else 0f
 
             if (!v.isAuto) {
                 // Sculpted Sports Car!
@@ -1301,11 +2096,30 @@ class CityGlRenderer(
                 drawSimpleMesh(carStripeMesh, v.stripeColor[0], v.stripeColor[1], v.stripeColor[2], 1f, 0f, 0f, 0f, 0.45f, 0.24f)
                 drawSimpleMesh(carTrimMesh, 0.11f, 0.12f, 0.14f, 1f, 0f, 0f, 0f, 0.55f, 0.40f)
                 drawSimpleMesh(carGlassMesh, 0.08f, 0.13f, 0.22f, 1f, 0f, 0f, 0f, 0.85f, 0.12f)
-                drawSimpleMesh(carHeadMesh, 1f, 0.96f, 0.82f, 1f, 1f * hGlow, 0.94f * hGlow, 0.72f * hGlow, 0f, 0.18f)
+                drawSimpleMesh(carHeadMesh, 1f, 0.96f, 0.82f, 1f, 1f * hGlow * hornBoost, 0.94f * hGlow * hornBoost, 0.72f * hGlow * hornBoost, 0f, 0.18f)
                 drawSimpleMesh(carTailMesh, 1f, 0.16f, 0.14f, 1f, 1f * tGlow, 0.14f * tGlow, 0.12f * tGlow, 0f, 0.18f)
 
-                for (wp in carWheelPos) {
+                // Articulated swinging left & right doors (swings wide open during ENTER/EXIT!)
+                Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, 0.96f, 0.72f, 0.50f)
+                if (abs(leftAngle) > 0.1f) Matrix.rotateM(tmpMatrix, 0, leftAngle, 0f, 1f, 0f)
+                Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+                drawSimpleMesh(carDoorLeftMesh, v.color[0], v.color[1], v.color[2], 1f, 0f, 0f, 0f, 0.62f, 0.20f)
+                drawSimpleMesh(carDoorGlassLeftMesh, 0.08f, 0.13f, 0.22f, 1f, 0f, 0f, 0f, 0.85f, 0.12f)
+
+                Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, -0.96f, 0.72f, 0.50f)
+                if (abs(rightAngle) > 0.1f) Matrix.rotateM(tmpMatrix, 0, rightAngle, 0f, 1f, 0f)
+                Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+                drawSimpleMesh(carDoorRightMesh, v.color[0], v.color[1], v.color[2], 1f, 0f, 0f, 0f, 0.62f, 0.20f)
+                drawSimpleMesh(carDoorGlassRightMesh, 0.08f, 0.13f, 0.22f, 1f, 0f, 0f, 0f, 0.85f, 0.12f)
+
+                for (wi in carWheelPos.indices) {
+                    val wp = carWheelPos[wi]
                     Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, wp[0], wp[1], wp[2])
+                    if (wi < 2 && abs(v.steerAngleDeg) > 0.1f) Matrix.rotateM(tmpMatrix, 0, v.steerAngleDeg, 0f, 1f, 0f)
                     Matrix.rotateM(tmpMatrix, 0, v.wheelAngleDeg, 1f, 0f, 0f)
                     Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
                     GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
@@ -1313,24 +2127,63 @@ class CityGlRenderer(
                     drawSimpleMesh(carTireMesh, 0.09f, 0.10f, 0.11f, 1f, 0f, 0f, 0f, 0.05f, 0.86f)
                     drawSimpleMesh(carRimMesh, 0.78f, 0.80f, 0.84f, 1f, 0f, 0f, 0f, 0.90f, 0.22f)
                 }
+
+                // Visible driver silhouette inside car while door is open and before ejection
+                if (v.hasDriver && v.doorAngleDeg > 8f) {
+                    val (fx, fz) = vehicleForward(v)
+                    drawHumanCharacter(
+                        activeVp, v.x + fx * 0.05f, gy - 0.08f, v.z + fz * 0.05f,
+                        v.yawDeg, 0f, false,
+                        v.driverShirt, v.driverPants, v.driverSkin, v.driverCap,
+                        withBackpack = false, seated = true
+                    )
+                }
             } else {
                 // Iconic 3-Wheel Green & Yellow Auto-Rickshaw ("Auto")!
                 drawSimpleMesh(autoBodyMesh, 0.06f, 0.56f, 0.28f, 1f, 0f, 0f, 0f, 0.28f, 0.42f)
                 drawSimpleMesh(autoCanopyMesh, 0.98f, 0.78f, 0.10f, 1f, 0f, 0f, 0f, 0.12f, 0.58f)
                 drawSimpleMesh(autoFrameMesh, 0.76f, 0.79f, 0.82f, 1f, 0f, 0f, 0f, 0.85f, 0.26f)
                 drawSimpleMesh(autoGlassMesh, 0.16f, 0.26f, 0.36f, 1f, 0f, 0f, 0f, 0.80f, 0.14f)
-                drawSimpleMesh(autoIntMesh, 0.18f, 0.18f, 0.22f, 1f, 0.05f * emissiveBoost, 0.04f * emissiveBoost, 0.01f, 0.05f, 0.85f)
-                drawSimpleMesh(autoHeadMesh, 1f, 0.95f, 0.76f, 1f, 1f * hGlow, 0.88f * hGlow, 0.56f * hGlow, 0f, 0.2f)
+                drawSimpleMesh(autoSeatMesh, 0.18f, 0.18f, 0.22f, 1f, 0.05f * emissiveBoost, 0.04f * emissiveBoost, 0.01f, 0.05f, 0.85f)
+                drawSimpleMesh(autoHeadMesh, 1f, 0.95f, 0.76f, 1f, 1f * hGlow * hornBoost, 0.88f * hGlow * hornBoost, 0.56f * hGlow * hornBoost, 0f, 0.2f)
                 drawSimpleMesh(autoTailMesh, 1f, 0.18f, 0.14f, 1f, 1f * tGlow, 0.16f * tGlow, 0.12f * tGlow, 0f, 0.2f)
 
-                for (wp in autoWheelPos) {
+                // Articulated side safety doors
+                Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, 0.65f, 0.84f, 0.34f)
+                if (abs(leftAngle) > 0.1f) Matrix.rotateM(tmpMatrix, 0, leftAngle, 0f, 1f, 0f)
+                Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+                drawSimpleMesh(autoDoorLeftMesh, 0.06f, 0.56f, 0.28f, 1f, 0f, 0f, 0f, 0.28f, 0.42f)
+
+                Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, -0.65f, 0.84f, 0.34f)
+                if (abs(rightAngle) > 0.1f) Matrix.rotateM(tmpMatrix, 0, rightAngle, 0f, 1f, 0f)
+                Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+                GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+                drawSimpleMesh(autoDoorRightMesh, 0.06f, 0.56f, 0.28f, 1f, 0f, 0f, 0f, 0.28f, 0.42f)
+
+                for (wi in autoWheelPos.indices) {
+                    val wp = autoWheelPos[wi]
                     Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, wp[0], wp[1], wp[2])
+                    if (wi == 0 && abs(v.steerAngleDeg) > 0.1f) Matrix.rotateM(tmpMatrix, 0, v.steerAngleDeg, 0f, 1f, 0f)
                     Matrix.rotateM(tmpMatrix, 0, v.wheelAngleDeg, 1f, 0f, 0f)
                     Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
                     GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
                     GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
                     drawSimpleMesh(autoTireMesh, 0.09f, 0.10f, 0.11f, 1f, 0f, 0f, 0f, 0.05f, 0.88f)
                     drawSimpleMesh(autoRimMesh, 0.82f, 0.78f, 0.62f, 1f, 0f, 0f, 0f, 0.82f, 0.28f)
+                }
+
+                // Articulated NPC auto driver seated inside (disappears once ejected!)
+                if (v.hasDriver) {
+                    val (fx, fz) = vehicleForward(v)
+                    drawHumanCharacter(
+                        activeVp, v.x + fx * 0.14f, gy + 0.14f, v.z + fz * 0.14f,
+                        v.yawDeg, 0f, false,
+                        v.driverShirt, v.driverPants, v.driverSkin, v.driverCap,
+                        withBackpack = false, seated = true
+                    )
                 }
             }
         }
@@ -1353,20 +2206,45 @@ class CityGlRenderer(
         GLES30.glEnableVertexAttribArray(2)
     }
 
+    private fun drawEjectedDrivers(activeVp: FloatArray) {
+        if (ejectedDrivers.isEmpty()) return
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glUniform1i(uUseTex, 0)
+        GLES30.glUniform1i(uWaterMode, 0)
+        for (d in ejectedDrivers) {
+            drawHumanCharacter(
+                activeVp, d.x, d.y + 0.06f, d.z,
+                d.yawDeg, d.walkPhase, false,
+                d.shirt, d.pants, d.skin, d.cap,
+                withBackpack = false,
+                seated = !d.grounded,
+                rollBodyDeg = d.rollDeg
+            )
+        }
+        GLES30.glEnableVertexAttribArray(2)
+    }
+
     private fun drawHumanCharacter(
         activeVp: FloatArray,
         x: Float, y: Float, z: Float,
         yawDeg: Float, walkPhase: Float, crouching: Boolean,
         shirt: FloatArray, pants: FloatArray, skin: FloatArray, cap: FloatArray,
-        withBackpack: Boolean
+        withBackpack: Boolean,
+        seated: Boolean = false,
+        rollBodyDeg: Float = 0f
     ) {
-        val crouchDrop = if (crouching) -0.34f else 0f
-        val swing = sin(walkPhase) * (if (abs(walkPhase) > 0.05f) 28f else 0f)
-        val bob = abs(sin(walkPhase)) * 0.045f
+        val crouchDrop = when {
+            seated -> -0.26f
+            crouching -> -0.34f
+            else -> 0f
+        }
+        val swing = if (seated) 0f else sin(walkPhase) * (if (abs(walkPhase) > 0.05f) 28f else 0f)
+        val bob = if (seated) 0f else abs(sin(walkPhase)) * 0.045f
 
         Matrix.setIdentityM(charRootMatrix, 0)
-        Matrix.translateM(charRootMatrix, 0, x, y + bob + crouchDrop, z)
+        Matrix.translateM(charRootMatrix, 0, x, y + bob + crouchDrop + (if (abs(rollBodyDeg) > 1f) 0.22f else 0f), z)
         Matrix.rotateM(charRootMatrix, 0, yawDeg, 0f, 1f, 0f)
+        if (abs(rollBodyDeg) > 0.5f) Matrix.rotateM(charRootMatrix, 0, rollBodyDeg, 0f, 0f, 1f)
 
         fun part(tx: Float, ty: Float, tz: Float, rotX: Float, mesh: GpuSimpleMesh, c: FloatArray, metal: Float, rough: Float) {
             Matrix.translateM(tmpMatrix, 0, charRootMatrix, 0, tx, ty, tz)
@@ -1377,20 +2255,30 @@ class CityGlRenderer(
             drawSimpleMesh(mesh, c[0], c[1], c[2], 1f, 0f, 0f, 0f, metal, rough)
         }
 
+        val torsoTilt = when {
+            seated -> 8f
+            crouching -> 18f
+            else -> 0f
+        }
+        val armAngleL = if (seated) -58f else -swing
+        val armAngleR = if (seated) -58f else swing
+        val legAngleL = if (seated) -78f else swing
+        val legAngleR = if (seated) -78f else -swing
+
         // Torso & Backpack
-        part(0f, 1.07f, 0f, if (crouching) 18f else 0f, humanTorsoMesh, shirt, 0.08f, 0.65f)
-        if (withBackpack) part(0f, 1.09f, 0f, if (crouching) 18f else 0f, humanPackMesh, floatArrayOf(0.18f, 0.22f, 0.28f), 0.15f, 0.72f)
+        part(0f, 1.07f, 0f, torsoTilt, humanTorsoMesh, shirt, 0.08f, 0.65f)
+        if (withBackpack) part(0f, 1.09f, 0f, torsoTilt, humanPackMesh, floatArrayOf(0.18f, 0.22f, 0.28f), 0.15f, 0.72f)
         // Head & Cap
         part(0f, 1.54f, 0f, 0f, humanHeadMesh, skin, 0.02f, 0.75f)
         part(0f, 1.58f, 0f, 0f, humanCapMesh, cap, 0.15f, 0.50f)
-        // Swinging Arms
-        part(-0.27f, 1.29f, 0f, -swing, humanArmMesh, shirt, 0.06f, 0.68f)
-        part(0.27f, 1.29f, 0f, swing, humanArmMesh, shirt, 0.06f, 0.68f)
-        // Striding Legs & Shoes
-        part(-0.11f, 0.77f, 0f, swing, humanLegMesh, pants, 0.04f, 0.78f)
-        part(-0.11f, 0.77f, 0f, swing, humanShoeMesh, floatArrayOf(0.92f, 0.36f, 0.16f), 0.1f, 0.55f)
-        part(0.11f, 0.77f, 0f, -swing, humanLegMesh, pants, 0.04f, 0.78f)
-        part(0.11f, 0.77f, 0f, -swing, humanShoeMesh, floatArrayOf(0.92f, 0.36f, 0.16f), 0.1f, 0.55f)
+        // Swinging / Steering Arms
+        part(-0.27f, 1.29f, 0f, armAngleL, humanArmMesh, shirt, 0.06f, 0.68f)
+        part(0.27f, 1.29f, 0f, armAngleR, humanArmMesh, shirt, 0.06f, 0.68f)
+        // Striding / Seated Legs & Shoes
+        part(-0.11f, 0.77f, 0f, legAngleL, humanLegMesh, pants, 0.04f, 0.78f)
+        part(-0.11f, 0.77f, 0f, legAngleL, humanShoeMesh, floatArrayOf(0.92f, 0.36f, 0.16f), 0.1f, 0.55f)
+        part(0.11f, 0.77f, 0f, legAngleR, humanLegMesh, pants, 0.04f, 0.78f)
+        part(0.11f, 0.77f, 0f, legAngleR, humanShoeMesh, floatArrayOf(0.92f, 0.36f, 0.16f), 0.1f, 0.55f)
     }
 
     private fun drawCollectibleOrbs(activeVp: FloatArray, emissiveBoost: Float) {
@@ -1592,7 +2480,9 @@ class CityGlRenderer(
                 if (d < nearestDist) nearestDist = d
             }
         }
-        val blips = vehicles.map { v -> CarBlip(if (v.isXAxis) v.pos else v.laneCoord, if (v.isXAxis) v.laneCoord else v.pos, v.isXAxis, v.isAuto) }
+        val blips = vehicles.map { v -> CarBlip(v.x, v.z, v.isXAxis, v.isAuto) }
+        val nearIsAuto = if (nearbyVehicleIndex in vehicles.indices) vehicles[nearbyVehicleIndex].isAuto else null
+        val activeIsAuto = if (activeVehicleIndex in vehicles.indices) vehicles[activeVehicleIndex].isAuto else false
         onHudUpdate(
             HudSnapshot(
                 fps = currentFps, collectedCount = collectedCount, totalCollectibles = WorldData.COLLECTIBLE_ORBS.size,
@@ -1602,7 +2492,14 @@ class CityGlRenderer(
                 atmosphereIndex = presetIndex, autoCycle = input.autoCycle,
                 currentDistrict = currentDistrictName, bannerDistrict = bannerDistrict, bannerTriggerId = bannerTriggerId,
                 collectedMask = mask, carBlips = blips, nearestOrbDist = nearestDist,
-                allCollected = collectedCount >= WorldData.COLLECTIBLE_ORBS.size, hasMoved = hasMoved
+                allCollected = collectedCount >= WorldData.COLLECTIBLE_ORBS.size, hasMoved = hasMoved,
+                vehicleMode = vehicleMode,
+                nearbyVehicleIsAuto = nearIsAuto,
+                nearbyVehicleDist = nearbyVehicleDist,
+                activeVehicleIsAuto = activeIsAuto,
+                speedKmh = currentSpeedKmh,
+                gearLabel = currentGearLabel,
+                sequenceStage = sequenceStageText
             )
         )
     }

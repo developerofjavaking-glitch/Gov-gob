@@ -5,10 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -257,3 +262,92 @@ fun ActionCircleButton(
         )
     }
 }
+
+/**
+ * Multi-touch safe holdable rounded button for dedicated driving controls (steer, gas, brake).
+ * Always resets pressed state on release, cancellation, or recomposition teardown.
+ */
+@Composable
+fun DriveHoldButton(
+    label: String,
+    icon: ImageVector? = null,
+    width: Dp,
+    height: Dp,
+    bgColor: Color,
+    activeColor: Color,
+    borderColor: Color = Color(0x99FFFFFF),
+    contentDesc: String,
+    testTagName: String,
+    onPressChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currentOnPressChanged by rememberUpdatedState(onPressChanged)
+    var isPressed by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(18.dp)
+    val fill = if (isPressed) activeColor else bgColor
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(width = width.coerceAtLeast(48.dp), height = height.coerceAtLeast(48.dp))
+            .clip(shape)
+            .background(fill)
+            .border(
+                width = if (isPressed) 2.5.dp else 1.5.dp,
+                color = if (isPressed) Color.White else borderColor,
+                shape = shape
+            )
+            .testTag(testTagName)
+            .semantics { contentDescription = contentDesc }
+            .pointerInput(Unit) {
+                try {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val pointerId = down.id
+                        isPressed = true
+                        currentOnPressChanged(true)
+                        try {
+                            down.consume()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                            }
+                        } finally {
+                            isPressed = false
+                            currentOnPressChanged(false)
+                        }
+                    }
+                } finally {
+                    isPressed = false
+                    currentOnPressChanged(false)
+                }
+            }
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(if (height >= 76.dp) 30.dp else 26.dp)
+                )
+            }
+            Text(
+                text = label,
+                color = Color.White,
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (height >= 80.dp) 13.sp else 11.sp,
+                letterSpacing = 0.9.sp
+            )
+        }
+    }
+}
+
