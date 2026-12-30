@@ -1,6 +1,7 @@
 <resources>
-    <string name="app_name">Explorer</string>
-    <string name="loading_city">Loading City World…</string>
+    <string name="app_name">Velocity Simulator</string>
+    <string name="brand_upper">VELOCITY SIMULATOR</string>
+    <string name="loading_city">Initializing PBR City Engine…</string>
     <string name="load_error">Failed to load city map</string>
     <string name="action_retry">Retry</string>
     <string name="action_jump">JUMP</string>
@@ -12,23 +13,28 @@
     <string name="action_reset_orbs">Reset City Orbs</string>
     <string name="pause_title">Paused</string>
     <string name="complete_title">All Orbs Collected!</string>
-    <string name="complete_subtitle">You explored every landmark across Explorer City.</string>
+    <string name="complete_subtitle">You conquered every landmark in Velocity Simulator.</string>
     <string name="action_keep_exploring">Keep Exploring</string>
     <string name="action_play_again">Play Again</string>
     <string name="label_sensitivity">Look Sensitivity</string>
     <string name="label_auto_cycle">Auto Day / Night Cycle</string>
     <string name="label_audio">Procedural Sound Effects</string>
     <string name="label_atmosphere">Atmosphere</string>
+    <string name="label_graphics">Graphics Preset</string>
+    <string name="label_camera_mode">Camera View</string>
+    <string name="cam_1p">1P</string>
+    <string name="cam_3p">3P</string>
     <string name="atmosphere_day">Day</string>
     <string name="atmosphere_sunset">Sunset</string>
     <string name="atmosphere_night">Night</string>
     <string name="cd_cycle_time">Cycle time of day</string>
+    <string name="cd_toggle_camera">Toggle first or third person camera</string>
     <string name="cd_pause">Pause game</string>
     <string name="cd_minimap">City minimap</string>
     <string name="cd_jump">Jump</string>
     <string name="cd_sprint">Hold to sprint</string>
     <string name="cd_crouch">Toggle crouch</string>
-    <string name="cd_logo">Explorer emblem</string>
+    <string name="cd_logo">Velocity Simulator emblem</string>
     <string name="cd_orb">City orb counter</string>
-    <string name="hint_controls">Drag left pad to move · Drag right side to look</string>
+    <string name="hint_controls">Left pad: Move · Right side: Look · 1P/3P: Camera</string>
 </resources>

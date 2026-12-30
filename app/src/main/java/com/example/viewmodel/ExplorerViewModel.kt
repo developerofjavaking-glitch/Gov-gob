@@ -86,6 +86,10 @@ class ExplorerViewModel(application: Application) : AndroidViewModel(application
         _settings.update { it.copy(isPaused = paused) }
     }
 
+    fun toggleCameraMode() {
+        input.isThirdPerson = !input.isThirdPerson
+    }
+
     fun cycleAtmosphere() {
         input.queueCycleAtmosphere()
     }

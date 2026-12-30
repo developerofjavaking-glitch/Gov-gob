@@ -1,4 +1,4 @@
-name: Build Explorer Android APK
+name: Build Velocity Simulator APK
 
 on:
   push:
@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Explorer APK
+    name: Build Velocity Simulator APK
     runs-on: ubuntu-latest
 
     steps:
@@ -66,23 +66,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Explorer APK
+      - name: Build Velocity Simulator APK
         env:
           BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           if [ "$BUILD_TYPE" = "release" ]; then
             ./gradlew :app:assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk Explorer.apk
+            cp app/build/outputs/apk/release/app-release.apk VelocitySimulator.apk
           else
             ./gradlew :app:assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk Explorer.apk
+            cp app/build/outputs/apk/debug/app-debug.apk VelocitySimulator.apk
           fi
-          ls -lh Explorer.apk
+          ls -lh VelocitySimulator.apk
 
-      - name: Upload Explorer APK artifact
+      - name: Upload Velocity Simulator APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Explorer-Android-APK
-          path: Explorer.apk
+          name: Velocity-Simulator-APK
+          path: VelocitySimulator.apk
           if-no-files-found: error
           retention-days: 30

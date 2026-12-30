@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
                                 onJump = viewModel.input::queueJump,
                                 onSprintChange = { viewModel.input.sprintHeld = it },
                                 onToggleCrouch = viewModel.input::queueCrouchToggle,
+                                onToggleCamera = viewModel::toggleCameraMode,
                                 onCycleAtmosphere = viewModel::cycleAtmosphere,
                                 onTogglePause = viewModel::togglePause
                             )

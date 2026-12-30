@@ -1,6 +1,6 @@
 {
-  "name": "Explorer",
-  "description": "First-person 3D open world city exploration game with dynamic traffic, day/night cycle, minimap, and landmark orb collection.",
+  "name": "Velocity Simulator",
+  "description": "3D open world city driving and exploration simulator featuring PBR materials, shadow mapping, planar & screen-space reflections, volumetric sunset lighting, boids, particles, detailed cars, autos, and animated characters.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

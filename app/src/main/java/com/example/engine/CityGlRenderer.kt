@@ -1,7 +1,7 @@
 package com.example.engine
 
 import android.graphics.Bitmap
-import android.opengl.GLES20
+import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
@@ -19,7 +19,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-data class CarBlip(val x: Float, val z: Float, val isXAxis: Boolean)
+data class CarBlip(val x: Float, val z: Float, val isXAxis: Boolean, val isAuto: Boolean = false)
 
 data class HudSnapshot(
     val fps: Int = 60,
@@ -28,10 +28,11 @@ data class HudSnapshot(
     val staminaRatio: Float = 1f,
     val isCrouching: Boolean = false,
     val isSprinting: Boolean = false,
+    val isThirdPerson: Boolean = true,
     val playerX: Float = WorldData.SPAWN_X,
     val playerZ: Float = WorldData.SPAWN_Z,
     val playerYawDeg: Float = WorldData.SPAWN_YAW_DEG,
-    val atmosphereIndex: Int = 0,
+    val atmosphereIndex: Int = 1, // Starts at dramatic SUNSET
     val autoCycle: Boolean = false,
     val currentDistrict: String = "CENTRAL PARK",
     val bannerDistrict: String = "",
@@ -48,6 +49,7 @@ class GameInputState {
     @Volatile var moveY: Float = 0f
     @Volatile var sprintHeld: Boolean = false
     @Volatile var isPaused: Boolean = false
+    @Volatile var isThirdPerson: Boolean = true
     @Volatile var touchSensitivity: Float = WorldData.DEFAULT_TOUCH_SENSITIVITY
     @Volatile var autoCycle: Boolean = false
 
@@ -67,13 +69,7 @@ class GameInputState {
     private var pendingAtmosphere: Int? = null
     private var cycleAtmosphereQueued = false
 
-    fun addLookDelta(dx: Float, dy: Float) {
-        synchronized(lock) {
-            lookDeltaX += dx
-            lookDeltaY += dy
-        }
-    }
-
+    fun addLookDelta(dx: Float, dy: Float) { synchronized(lock) { lookDeltaX += dx; lookDeltaY += dy } }
     fun queueJump() { synchronized(lock) { jumpQueued = true } }
     fun queueCrouchToggle() { synchronized(lock) { crouchToggleQueued = true } }
     fun queueRespawn() { synchronized(lock) { respawnQueued = true } }
@@ -89,24 +85,11 @@ class GameInputState {
     )
 
     fun consume(): Consumed = synchronized(lock) {
-        val c = Consumed(
-            lookX = lookDeltaX,
-            lookY = lookDeltaY,
-            jump = jumpQueued,
-            crouchToggle = crouchToggleQueued,
-            respawn = respawnQueued,
-            resetOrbs = resetOrbsQueued,
-            cycleAtm = cycleAtmosphereQueued,
-            setAtm = pendingAtmosphere
-        )
-        lookDeltaX = 0f
-        lookDeltaY = 0f
-        jumpQueued = false
-        crouchToggleQueued = false
-        respawnQueued = false
-        resetOrbsQueued = false
-        cycleAtmosphereQueued = false
-        pendingAtmosphere = null
+        val c = Consumed(lookDeltaX, lookDeltaY, jumpQueued, crouchToggleQueued, respawnQueued, resetOrbsQueued, cycleAtmosphereQueued, pendingAtmosphere)
+        lookDeltaX = 0f; lookDeltaY = 0f
+        jumpQueued = false; crouchToggleQueued = false
+        respawnQueued = false; resetOrbsQueued = false
+        cycleAtmosphereQueued = false; pendingAtmosphere = null
         c
     }
 }
@@ -121,23 +104,25 @@ private class GpuPrim(
     val isWater: Boolean
 )
 
-private class GpuSimpleMesh(
-    val vbo: Int,
-    val ibo: Int,
-    val indexCount: Int
-)
+private class GpuSimpleMesh(val vbo: Int, val ibo: Int, val indexCount: Int)
 
-private class CarAgent(
+private class VehicleAgent(
     val isXAxis: Boolean,
+    val isAuto: Boolean,
     var pos: Float,
     val laneCoord: Float,
     val speed: Float,
-    val color: FloatArray
+    val color: FloatArray,
+    val stripeColor: FloatArray,
+    var wheelAngleDeg: Float = 0f,
+    var exhaustTimer: Float = 0f
 )
 
 /**
- * Real-time OpenGL ES renderer for Explorer City.
- * Uses GLSL ES 1.00 shaders & 16-bit indices for 100% compatibility across Android devices & emulators.
+ * Velocity Simulator OpenGL ES 3.0 Renderer.
+ * Implements Cook-Torrance PBR, 1024x1024 PCF Shadow Mapping, Planar Water Reflections,
+ * Screen-Space Reflections (SSR), Hardware Instancing (Boids + bollards), Volumetric Sunset Shafts,
+ * Particle System, Sculpted Sports Cars, Auto-Rickshaws, Articulated NPCs & 1P/3P Player Character.
  */
 class CityGlRenderer(
     private val cityScene: GlbCityScene,
@@ -147,81 +132,159 @@ class CityGlRenderer(
     private val onHudUpdate: (HudSnapshot) -> Unit
 ) : GLSurfaceView.Renderer {
 
-    // Shader programs
-    private var sceneProgram = 0
-    private var skyProgram = 0
-    private var starProgram = 0
+    // Programs
+    private var depthProg = 0
+    private var pbrProg = 0
+    private var instProg = 0
+    private var volProg = 0
+    private var partProg = 0
+    private var skyProg = 0
+    private var starProg = 0
 
-    // Scene shader handles
-    private var uMvp = 0
-    private var uModel = 0
-    private var uCamPos = 0
-    private var uSunDir = 0
-    private var uSunColor = 0
-    private var uSunIntensity = 0
-    private var uAmbientSky = 0
-    private var uAmbientGround = 0
-    private var uFogColor = 0
-    private var uFogDensity = 0
-    private var uBaseColor = 0
-    private var uEmissive = 0
-    private var uMetallic = 0
-    private var uRoughness = 0
-    private var uUseTex = 0
-    private var uTex = 0
-    private var uIsWater = 0
-    private var uTime = 0
-    private var aPos = 0
-    private var aNorm = 0
-    private var aUv = 0
+    // FBOs for Shadow Map, Planar Reflection, and Screen-Space Reflection (SSR)
+    private var shadowFbo = 0
+    private var shadowTex = 0
+    private val shadowSize = 1024
 
-    // Sky shader handles
-    private var skyMvp = 0
-    private var skyZenith = 0
-    private var skyHorizon = 0
-    private var skySunDir = 0
-    private var skySunColor = 0
-    private var skyPos = 0
+    private var planarFbo = 0
+    private var planarTex = 0
+    private var planarDepthRb = 0
+    private val reflW = 512
+    private val reflH = 288
 
-    // Star shader handles
-    private var starMvp = 0
-    private var starAlpha = 0
-    private var starPos = 0
+    private var ssrFbo = 0
+    private var ssrTex = 0
+    private var ssrDepthRb = 0
 
-    // GPU buffers
+    private var screenW = 1280
+    private var screenH = 720
+
+    // Shader uniform locations (PBR)
+    private var uLightMvp = 0
+    private var uMvp = 0; private var uModel = 0; private var uLightVp = 0; private var uReflVp = 0
+    private var uCamPos = 0; private var uSunDir = 0; private var uSunColor = 0; private var uSunIntensity = 0
+    private var uAmbientSky = 0; private var uAmbientGround = 0; private var uFogColor = 0; private var uFogDensity = 0
+    private var uBaseColor = 0; private var uEmissive = 0; private var uMetallic = 0; private var uRoughness = 0
+    private var uUseTex = 0; private var uTex = 0
+    private var uHasShadow = 0; private var uShadowMap = 0
+    private var uHasPlanarRefl = 0; private var uPlanarReflMap = 0
+    private var uHasSsr = 0; private var uSsrColorMap = 0
+    private var uIsWater = 0; private var uIsSunset = 0; private var uTime = 0
+    private var uClipY = 0; private var uUseClip = 0
+
+    // Instancing uniforms
+    private var instVp = 0; private var instFlapAmp = 0; private var instTime = 0
+    private var instCamPos = 0; private var instSunDir = 0; private var instSunColor = 0
+    private var instAmbientSky = 0; private var instFogColor = 0; private var instFogDensity = 0; private var instEmissiveAdd = 0
+
+    // Volumetric uniforms
+    private var volMvp = 0; private var volModel = 0; private var volCamPos = 0; private var volRayColor = 0; private var volRayAlpha = 0
+
+    // Particle uniforms
+    private var partVp = 0; private var partCamPos = 0
+
+    // Sky & Star uniforms
+    private var skyMvp = 0; private var skyZenith = 0; private var skyHorizon = 0
+    private var skySunDir = 0; private var skySunColor = 0; private var skyTime = 0; private var skyIsSunset = 0
+    private var starMvp = 0; private var starAlpha = 0
+
+    // GPU Geometry
     private val gpuPrimitives = mutableListOf<GpuPrim>()
     private val uploadedTextures = mutableListOf<Int>()
-    private var skyVbo = 0
-    private var skyVertCount = 0
-    private var starVbo = 0
-    private val starCount = 280
+    private var skyVbo = 0; private var skyVertCount = 0
+    private var starVbo = 0; private val starCount = 320
 
+    // Detailed Sports Car & Auto-Rickshaw GPU meshes
     private lateinit var carBodyMesh: GpuSimpleMesh
-    private lateinit var carCabinMesh: GpuSimpleMesh
-    private lateinit var carWheelMesh: GpuSimpleMesh
-    private lateinit var carHeadlightMesh: GpuSimpleMesh
-    private lateinit var carTaillightMesh: GpuSimpleMesh
+    private lateinit var carStripeMesh: GpuSimpleMesh
+    private lateinit var carTrimMesh: GpuSimpleMesh
+    private lateinit var carGlassMesh: GpuSimpleMesh
+    private lateinit var carHeadMesh: GpuSimpleMesh
+    private lateinit var carTailMesh: GpuSimpleMesh
+    private lateinit var carTireMesh: GpuSimpleMesh
+    private lateinit var carRimMesh: GpuSimpleMesh
+
+    private lateinit var autoBodyMesh: GpuSimpleMesh
+    private lateinit var autoCanopyMesh: GpuSimpleMesh
+    private lateinit var autoFrameMesh: GpuSimpleMesh
+    private lateinit var autoGlassMesh: GpuSimpleMesh
+    private lateinit var autoIntMesh: GpuSimpleMesh
+    private lateinit var autoHeadMesh: GpuSimpleMesh
+    private lateinit var autoTailMesh: GpuSimpleMesh
+    private lateinit var autoTireMesh: GpuSimpleMesh
+    private lateinit var autoRimMesh: GpuSimpleMesh
+
+    // Articulated Character GPU meshes
+    private lateinit var humanHeadMesh: GpuSimpleMesh
+    private lateinit var humanCapMesh: GpuSimpleMesh
+    private lateinit var humanTorsoMesh: GpuSimpleMesh
+    private lateinit var humanPackMesh: GpuSimpleMesh
+    private lateinit var humanArmMesh: GpuSimpleMesh
+    private lateinit var humanLegMesh: GpuSimpleMesh
+    private lateinit var humanShoeMesh: GpuSimpleMesh
+
+    // Collectibles & Volumetric cones
     private lateinit var orbSphereMesh: GpuSimpleMesh
     private lateinit var orbHaloMesh: GpuSimpleMesh
+    private lateinit var lampConeMesh: GpuSimpleMesh
+    private lateinit var sunShaftMesh: GpuSimpleMesh
 
-    // Matrices
+    // Hardware Instancing VAOs / Buffers
+    private var boidVao = 0; private var boidIndexCount = 0; private var boidInstPosVbo = 0; private var boidInstYawVbo = 0; private var boidInstColVbo = 0
+    private var bollardVao = 0; private var bollardIndexCount = 0; private var bollardCount = 0
+
+    // Dynamic Particle VBOs
+    private var partPosVbo = 0; private var partColVbo = 0; private var partSizeVbo = 0
+
+    // World Systems
+    private val boids = BoidsSystem(count = 48)
+    private val npcs = NpcSystem()
+    private val particles = ParticleSystem(maxParticles = 260)
+    private val vehicles = mutableListOf<VehicleAgent>()
+
+    // Reusable scratch matrices & buffers
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
-    private val modelMatrix = FloatArray(16)
     private val vpMatrix = FloatArray(16)
+    private val modelMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
-    private val skyViewMatrix = FloatArray(16)
-    private val skyVpMatrix = FloatArray(16)
+    private val tmpMatrix = FloatArray(16)
+    private val tmpMvp = FloatArray(16)
+    private val lightProj = FloatArray(16)
+    private val lightView = FloatArray(16)
+    private val lightVp = FloatArray(16)
+    private val reflView = FloatArray(16)
+    private val reflVp = FloatArray(16)
+    private val skyView = FloatArray(16)
+    private val skyVp = FloatArray(16)
+    private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+
+    private val boidPosBuf = FloatArray(boids.count * 4)
+    private val boidYawBuf = FloatArray(boids.count * 2)
+    private val boidColBuf = FloatArray(boids.count * 3)
+    private var boidPosFb: FloatBuffer = allocFloatBuf(boidPosBuf.size)
+    private var boidYawFb: FloatBuffer = allocFloatBuf(boidYawBuf.size)
+    private var partPosFb: FloatBuffer = allocFloatBuf(particles.maxParticles * 3)
+    private var partColFb: FloatBuffer = allocFloatBuf(particles.maxParticles * 4)
+    private var partSizeFb: FloatBuffer = allocFloatBuf(particles.maxParticles)
+
+    // Lamp volumetric light cone anchor spots (around Central Park, Bridge & Downtown avenue)
+    private val lampSpots = arrayOf(
+        floatArrayOf(-45f, 6.0f, 38f), floatArrayOf(-15f, 6.0f, 38f),
+        floatArrayOf(-45f, 6.0f, 22f), floatArrayOf(-15f, 6.0f, 22f),
+        floatArrayOf(-30f, 6.0f, 8f), floatArrayOf(-6f, 6.0f, -6f),
+        floatArrayOf(6f, 6.0f, -6f), floatArrayOf(46f, 6.0f, -5.5f),
+        floatArrayOf(62f, 6.2f, 5.5f), floatArrayOf(78f, 6.0f, -5.5f),
+        floatArrayOf(94f, 6.0f, -18f), floatArrayOf(108f, 6.0f, -18f)
+    )
 
     // Player physics state
     private var playerX = WorldData.SPAWN_X
     private var playerY = WorldData.SPAWN_Y
     private var playerZ = WorldData.SPAWN_Z
-    private var velX = 0f
-    private var velY = 0f
-    private var velZ = 0f
+    private var velX = 0f; private var velY = 0f; private var velZ = 0f
     private var yawDeg = WorldData.SPAWN_YAW_DEG
-    private var pitchDeg = 4f // Look slightly upward at the gleaming Downtown skyline!
+    private var pitchDeg = 3f
     private var isGrounded = true
     private var coyoteTimer = WorldData.COYOTE_TIME
     private var isCrouching = false
@@ -231,13 +294,13 @@ class CityGlRenderer(
     private var stamina = WorldData.MAX_STAMINA
     private var bobTimer = 0f
     private var lastStepBob = 0f
+    private var playerWalkPhase = 0f
     private var hasMoved = false
 
-    // World state
-    private var presetIndex = 0
-    private var autoTimeOfDay = 0.28f
+    // World state (Starts in dramatic SUNSET preset!)
+    private var presetIndex = 1
+    private var autoTimeOfDay = 0.55f
     private var simTime = 0f
-    private val cars = mutableListOf<CarAgent>()
     private val collectedOrbs = BooleanArray(WorldData.COLLECTIBLE_ORBS.size)
     private var collectedCount = 0
     private var currentDistrictId = "park"
@@ -245,7 +308,6 @@ class CityGlRenderer(
     private var bannerDistrict = "CENTRAL PARK"
     private var bannerTriggerId = 1
 
-    // Timing & FPS
     private var lastFrameNs = 0L
     private var fpsAccum = 0f
     private var fpsFrames = 0
@@ -258,144 +320,338 @@ class CityGlRenderer(
     }
 
     private fun initTraffic() {
-        cars.clear()
+        vehicles.clear()
         val rng = Random(42)
-        var colorIdx = 0
-        for (rz in WorldData.ROAD_Z) {
+        val stripes = arrayOf(
+            floatArrayOf(0.98f, 0.98f, 0.98f),
+            floatArrayOf(0.96f, 0.34f, 0.14f),
+            floatArrayOf(0.12f, 0.14f, 0.18f),
+            floatArrayOf(0.98f, 0.80f, 0.12f)
+        )
+        var idx = 0
+        fun spawnOn(isX: Boolean, laneCoord: Float) {
             for (i in 0 until WorldData.CARS_PER_ROAD) {
                 val dir = if (i % 2 == 0) 1f else -1f
-                val laneZ = rz + if (dir > 0f) WorldData.CAR_LANE_OFFSET else -WorldData.CAR_LANE_OFFSET
-                val startX = rng.nextFloat() * 260f - 130f
-                val speed = dir * (WorldData.CAR_MIN_SPEED + rng.nextFloat() * (WorldData.CAR_MAX_SPEED - WorldData.CAR_MIN_SPEED))
-                cars.add(CarAgent(true, startX, laneZ, speed, WorldData.CAR_COLORS[colorIdx++ % WorldData.CAR_COLORS.size]))
+                val actualLane = laneCoord + if (isX) (if (dir > 0f) WorldData.CAR_LANE_OFFSET else -WorldData.CAR_LANE_OFFSET)
+                else (if (dir > 0f) -WorldData.CAR_LANE_OFFSET else WorldData.CAR_LANE_OFFSET)
+                val startPos = rng.nextFloat() * 250f - 125f
+                val isAuto = (idx % 3 == 1) // ~1/3 iconic 3-wheel Auto-Rickshaws, ~2/3 sculpted Sports Cars!
+                val spdBase = if (isAuto) 7.5f + rng.nextFloat() * 4.0f else WorldData.CAR_MIN_SPEED + rng.nextFloat() * (WorldData.CAR_MAX_SPEED - WorldData.CAR_MIN_SPEED)
+                val color = if (isAuto) floatArrayOf(0.08f, 0.56f, 0.30f) else WorldData.CAR_COLORS[idx % WorldData.CAR_COLORS.size]
+                vehicles.add(VehicleAgent(isX, isAuto, startPos, actualLane, dir * spdBase, color, stripes[idx % stripes.size]))
+                idx++
             }
         }
-        for (rx in WorldData.ROAD_X) {
-            for (i in 0 until WorldData.CARS_PER_ROAD) {
-                val dir = if (i % 2 == 0) 1f else -1f
-                val laneX = rx + if (dir > 0f) -WorldData.CAR_LANE_OFFSET else WorldData.CAR_LANE_OFFSET
-                val startZ = rng.nextFloat() * 260f - 130f
-                val speed = dir * (WorldData.CAR_MIN_SPEED + rng.nextFloat() * (WorldData.CAR_MAX_SPEED - WorldData.CAR_MIN_SPEED))
-                cars.add(CarAgent(false, startZ, laneX, speed, WorldData.CAR_COLORS[colorIdx++ % WorldData.CAR_COLORS.size]))
-            }
-        }
+        for (rz in WorldData.ROAD_Z) spawnOn(true, rz)
+        for (rx in WorldData.ROAD_X) spawnOn(false, rx)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
-        GLES20.glDisable(GLES20.GL_CULL_FACE) // Safe for single-sided/mixed-winding imported GLB meshes
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthFunc(GLES30.GL_LEQUAL)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
 
-        sceneProgram = createProgram(SCENE_VERT, SCENE_FRAG)
-        skyProgram = createProgram(SKY_VERT, SKY_FRAG)
-        starProgram = createProgram(STAR_VERT, STAR_FRAG)
+        depthProg = createProgram(ShaderLibrary.DEPTH_VERT, ShaderLibrary.DEPTH_FRAG)
+        pbrProg = createProgram(ShaderLibrary.PBR_VERT, ShaderLibrary.PBR_FRAG)
+        instProg = createProgram(ShaderLibrary.INSTANCED_VERT, ShaderLibrary.INSTANCED_FRAG)
+        volProg = createProgram(ShaderLibrary.VOLUMETRIC_VERT, ShaderLibrary.VOLUMETRIC_FRAG)
+        partProg = createProgram(ShaderLibrary.PARTICLE_VERT, ShaderLibrary.PARTICLE_FRAG)
+        skyProg = createProgram(ShaderLibrary.SKY_VERT, ShaderLibrary.SKY_FRAG)
+        starProg = createProgram(ShaderLibrary.STAR_VERT, ShaderLibrary.STAR_FRAG)
 
-        // Scene uniforms & attributes
-        aPos = GLES20.glGetAttribLocation(sceneProgram, "aPos")
-        aNorm = GLES20.glGetAttribLocation(sceneProgram, "aNorm")
-        aUv = GLES20.glGetAttribLocation(sceneProgram, "aUv")
-        uMvp = GLES20.glGetUniformLocation(sceneProgram, "uMvp")
-        uModel = GLES20.glGetUniformLocation(sceneProgram, "uModel")
-        uCamPos = GLES20.glGetUniformLocation(sceneProgram, "uCamPos")
-        uSunDir = GLES20.glGetUniformLocation(sceneProgram, "uSunDir")
-        uSunColor = GLES20.glGetUniformLocation(sceneProgram, "uSunColor")
-        uSunIntensity = GLES20.glGetUniformLocation(sceneProgram, "uSunIntensity")
-        uAmbientSky = GLES20.glGetUniformLocation(sceneProgram, "uAmbientSky")
-        uAmbientGround = GLES20.glGetUniformLocation(sceneProgram, "uAmbientGround")
-        uFogColor = GLES20.glGetUniformLocation(sceneProgram, "uFogColor")
-        uFogDensity = GLES20.glGetUniformLocation(sceneProgram, "uFogDensity")
-        uBaseColor = GLES20.glGetUniformLocation(sceneProgram, "uBaseColor")
-        uEmissive = GLES20.glGetUniformLocation(sceneProgram, "uEmissive")
-        uMetallic = GLES20.glGetUniformLocation(sceneProgram, "uMetallic")
-        uRoughness = GLES20.glGetUniformLocation(sceneProgram, "uRoughness")
-        uUseTex = GLES20.glGetUniformLocation(sceneProgram, "uUseTex")
-        uTex = GLES20.glGetUniformLocation(sceneProgram, "uTex")
-        uIsWater = GLES20.glGetUniformLocation(sceneProgram, "uIsWater")
-        uTime = GLES20.glGetUniformLocation(sceneProgram, "uTime")
+        bindUniforms()
+        initFramebuffers()
 
-        // Sky uniforms
-        skyPos = GLES20.glGetAttribLocation(skyProgram, "aPos")
-        skyMvp = GLES20.glGetUniformLocation(skyProgram, "uMvp")
-        skyZenith = GLES20.glGetUniformLocation(skyProgram, "uZenith")
-        skyHorizon = GLES20.glGetUniformLocation(skyProgram, "uHorizon")
-        skySunDir = GLES20.glGetUniformLocation(skyProgram, "uSunDir")
-        skySunColor = GLES20.glGetUniformLocation(skyProgram, "uSunColor")
-
-        // Star uniforms
-        starPos = GLES20.glGetAttribLocation(starProgram, "aPos")
-        starMvp = GLES20.glGetUniformLocation(starProgram, "uMvp")
-        starAlpha = GLES20.glGetUniformLocation(starProgram, "uAlpha")
-
-        // Reset lists in case EGL context was lost and recreated
         gpuPrimitives.clear()
         uploadedTextures.clear()
+        for (bmp in cityScene.textures) uploadedTextures.add(uploadTexture(bmp))
 
-        // Upload GLB textures
-        for (bmp in cityScene.textures) {
-            uploadedTextures.add(uploadTexture(bmp))
-        }
-
-        // Upload GLB primitives (interleaved pos[3] + norm[3] + uv[2] = 8 floats/vert)
         for (prim in cityScene.primitives) {
             val mat = cityScene.materials.getOrElse(prim.materialIndex) {
                 GlbMaterial("Default", floatArrayOf(0.8f, 0.8f, 0.8f, 1f), 0f, 0.8f, floatArrayOf(0f, 0f, 0f), false, -1)
             }
-            val vertCount = prim.positions.size / 3
-            val interleaved = FloatArray(vertCount * 8)
-            for (v in 0 until vertCount) {
-                val pi = v * 3
-                val ui = v * 2
-                val oi = v * 8
-                interleaved[oi] = prim.positions[pi]
-                interleaved[oi + 1] = prim.positions[pi + 1]
-                interleaved[oi + 2] = prim.positions[pi + 2]
-                interleaved[oi + 3] = prim.normals[pi]
-                interleaved[oi + 4] = prim.normals[pi + 1]
-                interleaved[oi + 5] = prim.normals[pi + 2]
-                interleaved[oi + 6] = prim.uvs[ui]
-                interleaved[oi + 7] = prim.uvs[ui + 1]
+            val vc = prim.positions.size / 3
+            val interleaved = FloatArray(vc * 8)
+            for (v in 0 until vc) {
+                val p = v * 3; val u = v * 2; val o = v * 8
+                interleaved[o] = prim.positions[p]; interleaved[o + 1] = prim.positions[p + 1]; interleaved[o + 2] = prim.positions[p + 2]
+                interleaved[o + 3] = prim.normals[p]; interleaved[o + 4] = prim.normals[p + 1]; interleaved[o + 5] = prim.normals[p + 2]
+                interleaved[o + 6] = prim.uvs[u]; interleaved[o + 7] = prim.uvs[u + 1]
             }
             val vbo = createFloatVbo(interleaved)
-            val shortIdx = ShortArray(prim.indices.size) { prim.indices[it].toShort() }
-            val ibo = createShortIbo(shortIdx)
+            val ibo = createShortIbo(ShortArray(prim.indices.size) { prim.indices[it].toShort() })
             val texId = if (mat.textureIndex in uploadedTextures.indices) uploadedTextures[mat.textureIndex] else 0
             gpuPrimitives.add(GpuPrim(prim.meshName, vbo, ibo, prim.indices.size, mat, texId, prim.isWater))
         }
 
-        // Upload sky dome
+        // Sky & stars
         val skyVerts = ProceduralGeometry.createSkyDome()
         skyVertCount = skyVerts.size / 3
         skyVbo = createFloatVbo(skyVerts)
 
-        // Upload starfield
         val starRng = Random(1337)
         val starVerts = FloatArray(starCount * 3)
         for (i in 0 until starCount) {
-            val theta = starRng.nextFloat() * 2f * PI.toFloat()
-            val phi = (0.06f + starRng.nextFloat() * 0.43f) * PI.toFloat() // upper hemisphere
+            val th = starRng.nextFloat() * 2f * PI.toFloat()
+            val ph = (0.05f + starRng.nextFloat() * 0.44f) * PI.toFloat()
             val r = 380f
-            starVerts[i * 3] = r * sin(phi) * cos(theta)
-            starVerts[i * 3 + 1] = r * cos(phi)
-            starVerts[i * 3 + 2] = r * sin(phi) * sin(theta)
+            starVerts[i * 3] = r * sin(ph) * cos(th)
+            starVerts[i * 3 + 1] = r * cos(ph)
+            starVerts[i * 3 + 2] = r * sin(ph) * sin(th)
         }
         starVbo = createFloatVbo(starVerts)
 
-        // Upload procedural car & collectible meshes
-        carBodyMesh = uploadSimpleMesh(ProceduralGeometry.createBox(0f, 0.78f, 0f, 2.05f, 0.92f, 4.35f))
-        carCabinMesh = uploadSimpleMesh(ProceduralGeometry.createBox(0f, 1.50f, -0.18f, 1.72f, 0.68f, 2.25f))
-        carWheelMesh = uploadSimpleMesh(ProceduralGeometry.createBox(0f, 0.34f, 0f, 0.38f, 0.68f, 0.68f))
-        carHeadlightMesh = uploadSimpleMesh(ProceduralGeometry.createBox(0f, 0.82f, 2.19f, 1.56f, 0.22f, 0.08f))
-        carTaillightMesh = uploadSimpleMesh(ProceduralGeometry.createBox(0f, 0.82f, -2.19f, 1.56f, 0.20f, 0.08f))
+        // Upload detailed 3D vehicles, autos, articulated characters & collectibles
+        carBodyMesh = uploadSimpleMesh(DetailedModels.sportsCarBody())
+        carStripeMesh = uploadSimpleMesh(DetailedModels.sportsCarStripe())
+        carTrimMesh = uploadSimpleMesh(DetailedModels.sportsCarTrim())
+        carGlassMesh = uploadSimpleMesh(DetailedModels.sportsCarGlass())
+        carHeadMesh = uploadSimpleMesh(DetailedModels.sportsCarHeadlights())
+        carTailMesh = uploadSimpleMesh(DetailedModels.sportsCarTaillights())
+        carTireMesh = uploadSimpleMesh(DetailedModels.wheelTire(0.36f, 0.28f))
+        carRimMesh = uploadSimpleMesh(DetailedModels.wheelRim(0.22f, 0.30f))
+
+        autoBodyMesh = uploadSimpleMesh(DetailedModels.autoBodyGreen())
+        autoCanopyMesh = uploadSimpleMesh(DetailedModels.autoCanopyYellow())
+        autoFrameMesh = uploadSimpleMesh(DetailedModels.autoFrameMetal())
+        autoGlassMesh = uploadSimpleMesh(DetailedModels.autoGlass())
+        autoIntMesh = uploadSimpleMesh(DetailedModels.autoInteriorAndDriver())
+        autoHeadMesh = uploadSimpleMesh(DetailedModels.autoHeadlight())
+        autoTailMesh = uploadSimpleMesh(DetailedModels.autoTaillights())
+        autoTireMesh = uploadSimpleMesh(DetailedModels.wheelTire(0.26f, 0.18f))
+        autoRimMesh = uploadSimpleMesh(DetailedModels.wheelRim(0.14f, 0.20f))
+
+        humanHeadMesh = uploadSimpleMesh(DetailedModels.humanHead())
+        humanCapMesh = uploadSimpleMesh(DetailedModels.humanCap())
+        humanTorsoMesh = uploadSimpleMesh(DetailedModels.humanTorso())
+        humanPackMesh = uploadSimpleMesh(DetailedModels.humanBackpack())
+        humanArmMesh = uploadSimpleMesh(DetailedModels.humanArm())
+        humanLegMesh = uploadSimpleMesh(DetailedModels.humanLeg())
+        humanShoeMesh = uploadSimpleMesh(DetailedModels.humanShoe())
+
         orbSphereMesh = uploadSimpleMesh(ProceduralGeometry.createSphere(0.56f, 14, 20))
-        orbHaloMesh = uploadSimpleMesh(ProceduralGeometry.createTorus(0.86f, 0.06f, 28, 8))
+        orbHaloMesh = uploadSimpleMesh(ProceduralGeometry.createTorus(0.88f, 0.06f, 28, 8))
+        lampConeMesh = uploadSimpleMesh(DetailedModels.volumetricCone(0.25f, 3.8f, 5.9f, 16))
+        sunShaftMesh = uploadSimpleMesh(DetailedModels.volumetricCone(2.6f, 18.0f, 92.0f, 14))
+
+        setupInstancedBoids()
+        setupInstancedBollards()
+        setupParticleBuffers()
 
         lastFrameNs = System.nanoTime()
         emitHudSnapshot()
     }
 
+    private fun bindUniforms() {
+        uLightMvp = GLES30.glGetUniformLocation(depthProg, "uLightMvp")
+
+        uMvp = GLES30.glGetUniformLocation(pbrProg, "uMvp")
+        uModel = GLES30.glGetUniformLocation(pbrProg, "uModel")
+        uLightVp = GLES30.glGetUniformLocation(pbrProg, "uLightVp")
+        uReflVp = GLES30.glGetUniformLocation(pbrProg, "uReflVp")
+        uCamPos = GLES30.glGetUniformLocation(pbrProg, "uCamPos")
+        uSunDir = GLES30.glGetUniformLocation(pbrProg, "uSunDir")
+        uSunColor = GLES30.glGetUniformLocation(pbrProg, "uSunColor")
+        uSunIntensity = GLES30.glGetUniformLocation(pbrProg, "uSunIntensity")
+        uAmbientSky = GLES30.glGetUniformLocation(pbrProg, "uAmbientSky")
+        uAmbientGround = GLES30.glGetUniformLocation(pbrProg, "uAmbientGround")
+        uFogColor = GLES30.glGetUniformLocation(pbrProg, "uFogColor")
+        uFogDensity = GLES30.glGetUniformLocation(pbrProg, "uFogDensity")
+        uBaseColor = GLES30.glGetUniformLocation(pbrProg, "uBaseColor")
+        uEmissive = GLES30.glGetUniformLocation(pbrProg, "uEmissive")
+        uMetallic = GLES30.glGetUniformLocation(pbrProg, "uMetallic")
+        uRoughness = GLES30.glGetUniformLocation(pbrProg, "uRoughness")
+        uUseTex = GLES30.glGetUniformLocation(pbrProg, "uUseTex")
+        uTex = GLES30.glGetUniformLocation(pbrProg, "uTex")
+        uHasShadow = GLES30.glGetUniformLocation(pbrProg, "uHasShadow")
+        uShadowMap = GLES30.glGetUniformLocation(pbrProg, "uShadowMap")
+        uHasPlanarRefl = GLES30.glGetUniformLocation(pbrProg, "uHasPlanarRefl")
+        uPlanarReflMap = GLES30.glGetUniformLocation(pbrProg, "uPlanarReflMap")
+        uHasSsr = GLES30.glGetUniformLocation(pbrProg, "uHasSsr")
+        uSsrColorMap = GLES30.glGetUniformLocation(pbrProg, "uSsrColorMap")
+        uIsWater = GLES30.glGetUniformLocation(pbrProg, "uIsWater")
+        uIsSunset = GLES30.glGetUniformLocation(pbrProg, "uIsSunset")
+        uTime = GLES30.glGetUniformLocation(pbrProg, "uTime")
+        uClipY = GLES30.glGetUniformLocation(pbrProg, "uClipY")
+        uUseClip = GLES30.glGetUniformLocation(pbrProg, "uUseClip")
+
+        instVp = GLES30.glGetUniformLocation(instProg, "uVp")
+        instFlapAmp = GLES30.glGetUniformLocation(instProg, "uFlapAmp")
+        instTime = GLES30.glGetUniformLocation(instProg, "uTime")
+        instCamPos = GLES30.glGetUniformLocation(instProg, "uCamPos")
+        instSunDir = GLES30.glGetUniformLocation(instProg, "uSunDir")
+        instSunColor = GLES30.glGetUniformLocation(instProg, "uSunColor")
+        instAmbientSky = GLES30.glGetUniformLocation(instProg, "uAmbientSky")
+        instFogColor = GLES30.glGetUniformLocation(instProg, "uFogColor")
+        instFogDensity = GLES30.glGetUniformLocation(instProg, "uFogDensity")
+        instEmissiveAdd = GLES30.glGetUniformLocation(instProg, "uEmissiveAdd")
+
+        volMvp = GLES30.glGetUniformLocation(volProg, "uMvp")
+        volModel = GLES30.glGetUniformLocation(volProg, "uModel")
+        volCamPos = GLES30.glGetUniformLocation(volProg, "uCamPos")
+        volRayColor = GLES30.glGetUniformLocation(volProg, "uRayColor")
+        volRayAlpha = GLES30.glGetUniformLocation(volProg, "uRayAlpha")
+
+        partVp = GLES30.glGetUniformLocation(partProg, "uVp")
+        partCamPos = GLES30.glGetUniformLocation(partProg, "uCamPos")
+
+        skyMvp = GLES30.glGetUniformLocation(skyProg, "uMvp")
+        skyZenith = GLES30.glGetUniformLocation(skyProg, "uZenith")
+        skyHorizon = GLES30.glGetUniformLocation(skyProg, "uHorizon")
+        skySunDir = GLES30.glGetUniformLocation(skyProg, "uSunDir")
+        skySunColor = GLES30.glGetUniformLocation(skyProg, "uSunColor")
+        skyTime = GLES30.glGetUniformLocation(skyProg, "uTime")
+        skyIsSunset = GLES30.glGetUniformLocation(skyProg, "uIsSunset")
+
+        starMvp = GLES30.glGetUniformLocation(starProg, "uMvp")
+        starAlpha = GLES30.glGetUniformLocation(starProg, "uAlpha")
+    }
+
+    private fun initFramebuffers() {
+        // 1. Shadow Map FBO (1024x1024 depth texture)
+        val fboArr = IntArray(3)
+        GLES30.glGenFramebuffers(3, fboArr, 0)
+        shadowFbo = fboArr[0]; planarFbo = fboArr[1]; ssrFbo = fboArr[2]
+
+        val texArr = IntArray(3)
+        GLES30.glGenTextures(3, texArr, 0)
+        shadowTex = texArr[0]; planarTex = texArr[1]; ssrTex = texArr[2]
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex)
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT16, shadowSize, shadowSize, 0, GLES30.GL_DEPTH_COMPONENT, GLES30.GL_UNSIGNED_SHORT, null)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_TEXTURE_2D, shadowTex, 0)
+        GLES30.glDrawBuffers(1, intArrayOf(GLES30.GL_NONE), 0)
+        GLES30.glReadBuffer(GLES30.GL_NONE)
+
+        // 2. Planar Water Reflection FBO (512x288 RGBA + depth RB)
+        val rbs = IntArray(2)
+        GLES30.glGenRenderbuffers(2, rbs, 0)
+        planarDepthRb = rbs[0]; ssrDepthRb = rbs[1]
+
+        fun setupColorFbo(fbo: Int, tex: Int, rb: Int) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, reflW, reflH, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rb)
+            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT16, reflW, reflH)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0)
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT, GLES30.GL_RENDERBUFFER, rb)
+        }
+        setupColorFbo(planarFbo, planarTex, planarDepthRb)
+        setupColorFbo(ssrFbo, ssrTex, ssrDepthRb)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    }
+
+    private fun setupInstancedBoids() {
+        val mesh = DetailedModels.boidBird()
+        val gpu = uploadSimpleMesh(mesh)
+        boidIndexCount = gpu.indexCount
+
+        val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0); boidVao = vao[0]
+        GLES30.glBindVertexArray(boidVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpu.vbo)
+        GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+        GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, gpu.ibo)
+
+        val rng = Random(303)
+        for (i in 0 until boids.count) {
+            val shade = 0.80f + rng.nextFloat() * 0.20f
+            val warm = rng.nextBoolean()
+            boidColBuf[i * 3] = if (warm) 0.96f * shade else 0.25f * shade
+            boidColBuf[i * 3 + 1] = if (warm) 0.93f * shade else 0.30f * shade
+            boidColBuf[i * 3 + 2] = if (warm) 0.90f * shade else 0.38f * shade
+        }
+
+        boidInstPosVbo = createDynamicFloatVbo(boidPosBuf.size * 4)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, boidInstPosVbo)
+        GLES30.glEnableVertexAttribArray(2); GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glVertexAttribDivisor(2, 1)
+
+        boidInstYawVbo = createDynamicFloatVbo(boidYawBuf.size * 4)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, boidInstYawVbo)
+        GLES30.glEnableVertexAttribArray(3); GLES30.glVertexAttribPointer(3, 2, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glVertexAttribDivisor(3, 1)
+
+        boidInstColVbo = createFloatVbo(boidColBuf)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, boidInstColVbo)
+        GLES30.glEnableVertexAttribArray(4); GLES30.glVertexAttribPointer(4, 3, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glVertexAttribDivisor(4, 1)
+
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun setupInstancedBollards() {
+        val spots = mutableListOf<FloatArray>()
+        // Central Park ring bollards
+        for (a in 0 until 12) {
+            val ang = (a / 12.0) * 2.0 * PI
+            spots.add(floatArrayOf((-30f + cos(ang) * 14f).toFloat(), 0f, (30f + sin(ang) * 14f).toFloat()))
+        }
+        // River embankment glowing bollards (West & East banks)
+        for (z in -90..90 step 18) {
+            if (abs(z) % 60 < 10) continue // keep bridge entrances clear
+            spots.add(floatArrayOf(40.8f, 0.5f, z.toFloat()))
+            spots.add(floatArrayOf(83.2f, 0.5f, z.toFloat()))
+        }
+        // Civic Hall plaza promenade bollards
+        for (x in 88..112 step 6) {
+            spots.add(floatArrayOf(x.toFloat(), 0f, -16f))
+        }
+        bollardCount = spots.size
+        val posArr = FloatArray(bollardCount * 4)
+        val yawArr = FloatArray(bollardCount * 2)
+        val colArr = FloatArray(bollardCount * 3)
+        for (i in spots.indices) {
+            posArr[i * 4] = spots[i][0]; posArr[i * 4 + 1] = spots[i][1]; posArr[i * 4 + 2] = spots[i][2]; posArr[i * 4 + 3] = 1.0f
+            colArr[i * 3] = 0.22f; colArr[i * 3 + 1] = 0.26f; colArr[i * 3 + 2] = 0.32f
+        }
+
+        val gpu = uploadSimpleMesh(DetailedModels.streetBollard())
+        bollardIndexCount = gpu.indexCount
+        val vao = IntArray(1); GLES30.glGenVertexArrays(1, vao, 0); bollardVao = vao[0]
+        GLES30.glBindVertexArray(bollardVao)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, gpu.vbo)
+        GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+        GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, gpu.ibo)
+
+        val pVbo = createFloatVbo(posArr)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, pVbo)
+        GLES30.glEnableVertexAttribArray(2); GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glVertexAttribDivisor(2, 1)
+
+        val yVbo = createFloatVbo(yawArr)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, yVbo)
+        GLES30.glEnableVertexAttribArray(3); GLES30.glVertexAttribPointer(3, 2, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glVertexAttribDivisor(3, 1)
+
+        val cVbo = createFloatVbo(colArr)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, cVbo)
+        GLES30.glEnableVertexAttribArray(4); GLES30.glVertexAttribPointer(4, 3, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glVertexAttribDivisor(4, 1)
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun setupParticleBuffers() {
+        partPosVbo = createDynamicFloatVbo(particles.maxParticles * 3 * 4)
+        partColVbo = createDynamicFloatVbo(particles.maxParticles * 4 * 4)
+        partSizeVbo = createDynamicFloatVbo(particles.maxParticles * 4)
+    }
+
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width, height)
-        val aspect = width.toFloat() / height.coerceAtLeast(1)
+        screenW = width.coerceAtLeast(1)
+        screenH = height.coerceAtLeast(1)
+        val aspect = screenW.toFloat() / screenH
         Matrix.perspectiveM(projMatrix, 0, 64f, aspect, 0.15f, 620f)
     }
 
@@ -405,13 +661,10 @@ class CityGlRenderer(
         lastFrameNs = now
         val dt = rawDt.coerceIn(0.001f, 0.05f)
 
-        // FPS counter (0.5s window matching MobileHUDBuilder.cs)
-        fpsFrames++
-        fpsAccum += rawDt
+        fpsFrames++; fpsAccum += rawDt
         if (fpsAccum >= 0.5f) {
             currentFps = (fpsFrames / fpsAccum).toInt().coerceIn(1, 240)
-            fpsFrames = 0
-            fpsAccum = 0f
+            fpsFrames = 0; fpsAccum = 0f
         }
 
         val consumed = input.consume()
@@ -423,14 +676,17 @@ class CityGlRenderer(
             updatePlayerLook(consumed.lookX, consumed.lookY)
             updatePlayerMovement(dt, consumed.jump, consumed.crouchToggle)
             updateTraffic(dt)
+            boids.update(dt)
+            npcs.update(dt, playerX, playerZ)
+            particles.update(dt, playerX, playerY, playerZ, presetIndex)
             updateCollectibles()
             updateDistrictTriggers()
         }
 
-        renderScene()
+        renderPipeline()
 
         hudEmitAccum += rawDt
-        if (hudEmitAccum >= 0.045f) { // ~22 Hz smooth UI updates
+        if (hudEmitAccum >= 0.045f) {
             hudEmitAccum = 0f
             emitHudSnapshot()
         }
@@ -439,89 +695,49 @@ class CityGlRenderer(
     private fun handleQueuedCommands(c: GameInputState.Consumed) {
         if (c.cycleAtm) {
             presetIndex = (presetIndex + 1) % WorldData.PRESETS.size
-            autoTimeOfDay = when (presetIndex) {
-                0 -> 0.28f
-                1 -> 0.55f
-                else -> 0.85f
-            }
+            autoTimeOfDay = when (presetIndex) { 0 -> 0.28f; 1 -> 0.55f; else -> 0.85f }
             emitHudSnapshot()
         }
         c.setAtm?.let {
             presetIndex = it
-            autoTimeOfDay = when (it) {
-                0 -> 0.28f
-                1 -> 0.55f
-                else -> 0.85f
-            }
+            autoTimeOfDay = when (it) { 0 -> 0.28f; 1 -> 0.55f; else -> 0.85f }
             emitHudSnapshot()
         }
         if (c.respawn) {
-            respawnPlayer()
+            playerX = WorldData.SPAWN_X; playerY = WorldData.SPAWN_Y; playerZ = WorldData.SPAWN_Z
+            velX = 0f; velY = 0f; velZ = 0f
+            yawDeg = WorldData.SPAWN_YAW_DEG; pitchDeg = 3f
+            stamina = WorldData.MAX_STAMINA; isCrouching = false; isSprinting = false
+            currentDistrictId = "park"; currentDistrictName = "CENTRAL PARK"
+            bannerDistrict = "CENTRAL PARK"; bannerTriggerId++
             emitHudSnapshot()
         }
         if (c.resetOrbs) {
-            collectedOrbs.fill(false)
-            collectedCount = 0
-            allCollectedNotified = false
+            collectedOrbs.fill(false); collectedCount = 0; allCollectedNotified = false
             emitHudSnapshot()
         }
-    }
-
-    private fun respawnPlayer() {
-        playerX = WorldData.SPAWN_X
-        playerY = WorldData.SPAWN_Y
-        playerZ = WorldData.SPAWN_Z
-        velX = 0f; velY = 0f; velZ = 0f
-        yawDeg = WorldData.SPAWN_YAW_DEG
-        pitchDeg = 4f
-        stamina = WorldData.MAX_STAMINA
-        isCrouching = false
-        isSprinting = false
-        currentDistrictId = "park"
-        currentDistrictName = "CENTRAL PARK"
-        bannerDistrict = "CENTRAL PARK"
-        bannerTriggerId++
     }
 
     private fun updateAutoCycle(dt: Float) {
         if (!input.autoCycle) return
         autoTimeOfDay = (autoTimeOfDay + dt / WorldData.FULL_DAY_SECONDS) % 1f
-        presetIndex = when {
-            autoTimeOfDay < 0.45f -> 0
-            autoTimeOfDay < 0.65f -> 1
-            else -> 2
-        }
+        presetIndex = when { autoTimeOfDay < 0.45f -> 0; autoTimeOfDay < 0.65f -> 1; else -> 2 }
     }
 
     private fun updatePlayerLook(dx: Float, dy: Float) {
         val sens = input.touchSensitivity
-        if (abs(dx) > 0.001f) {
-            yawDeg = (yawDeg + dx * sens) % 360f
-        }
-        if (abs(dy) > 0.001f) {
-            pitchDeg = (pitchDeg - dy * sens).coerceIn(-WorldData.MAX_PITCH_DEG, WorldData.MAX_PITCH_DEG)
-        }
+        if (abs(dx) > 0.001f) yawDeg = (yawDeg + dx * sens) % 360f
+        if (abs(dy) > 0.001f) pitchDeg = (pitchDeg - dy * sens).coerceIn(-WorldData.MAX_PITCH_DEG, WorldData.MAX_PITCH_DEG)
     }
 
     private fun updatePlayerMovement(dt: Float, jumpQueued: Boolean, crouchToggle: Boolean) {
-        if (crouchToggle) {
-            isCrouching = !isCrouching
-        }
-
-        var inX = input.moveX
-        var inY = input.moveY
-        if (input.kbLeft.get()) inX -= 1f
-        if (input.kbRight.get()) inX += 1f
-        if (input.kbForward.get()) inY += 1f
-        if (input.kbBack.get()) inY -= 1f
-
-        val inMagSq = inX * inX + inY * inY
-        if (inMagSq > 1f) {
-            val inv = 1f / sqrt(inMagSq)
-            inX *= inv
-            inY *= inv
-        }
-        val isMoving = inMagSq > 0.02f
+        if (crouchToggle) isCrouching = !isCrouching
+        var inX = input.moveX; var inY = input.moveY
+        if (input.kbLeft.get()) inX -= 1f; if (input.kbRight.get()) inX += 1f
+        if (input.kbForward.get()) inY += 1f; if (input.kbBack.get()) inY -= 1f
+        val mSq = inX * inX + inY * inY
+        if (mSq > 1f) { val inv = 1f / sqrt(mSq); inX *= inv; inY *= inv }
+        val isMoving = mSq > 0.02f
         if (isMoving) hasMoved = true
 
         val wantsSprint = (input.sprintHeld || input.kbSprint.get()) && isMoving && !isCrouching && inY > 0.1f
@@ -533,115 +749,92 @@ class CityGlRenderer(
             stamina = (stamina + WorldData.STAMINA_REGEN_PER_SEC * dt).coerceAtMost(WorldData.MAX_STAMINA)
         }
 
-        val targetSpeed = when {
-            isCrouching -> WorldData.CROUCH_SPEED
-            isSprinting -> WorldData.SPRINT_SPEED
-            else -> WorldData.WALK_SPEED
-        }
+        val targetSpeed = when { isCrouching -> WorldData.CROUCH_SPEED; isSprinting -> WorldData.SPRINT_SPEED; else -> WorldData.WALK_SPEED }
+        val yr = Math.toRadians(yawDeg.toDouble())
+        val fwdX = sin(yr).toFloat(); val fwdZ = -cos(yr).toFloat()
+        val rightX = cos(yr).toFloat(); val rightZ = sin(yr).toFloat()
+        val desX = (rightX * inX + fwdX * inY) * targetSpeed
+        val desZ = (rightZ * inX + fwdZ * inY) * targetSpeed
+        val k = (WorldData.ACCELERATION * dt).coerceIn(0f, 1f)
+        velX += (desX - velX) * k; velZ += (desZ - velZ) * k
 
-        val yawRad = Math.toRadians(yawDeg.toDouble())
-        val fwdX = sin(yawRad).toFloat()
-        val fwdZ = -cos(yawRad).toFloat()
-        val rightX = cos(yawRad).toFloat()
-        val rightZ = sin(yawRad).toFloat()
-
-        val desiredX = (rightX * inX + fwdX * inY) * targetSpeed
-        val desiredZ = (rightZ * inX + fwdZ * inY) * targetSpeed
-
-        val lerpFactor = (WorldData.ACCELERATION * dt).coerceIn(0f, 1f)
-        velX += (desiredX - velX) * lerpFactor
-        velZ += (desiredZ - velZ) * lerpFactor
-
-        // Grounding & coyote time
-        if (isGrounded) {
-            coyoteTimer = WorldData.COYOTE_TIME
-            if (velY < 0f) velY = -2.2f
-        } else {
-            coyoteTimer -= dt
-        }
-
+        if (isGrounded) { coyoteTimer = WorldData.COYOTE_TIME; if (velY < 0f) velY = -2.2f } else coyoteTimer -= dt
         if (jumpQueued && coyoteTimer > 0f) {
             velY = sqrt(WorldData.JUMP_HEIGHT * -2f * WorldData.GRAVITY)
-            coyoteTimer = 0f
-            isGrounded = false
-            isCrouching = false
+            coyoteTimer = 0f; isGrounded = false; isCrouching = false
             audioManager.playJump()
+            particles.emitFootstepDust(playerX, playerY, playerZ)
         }
-
         velY += WorldData.GRAVITY * dt
+        currentHeight += ((if (isCrouching) WorldData.CROUCHING_HEIGHT else WorldData.STANDING_HEIGHT) - currentHeight) * (10f * dt).coerceIn(0f, 1f)
 
-        val desiredH = if (isCrouching) WorldData.CROUCHING_HEIGHT else WorldData.STANDING_HEIGHT
-        currentHeight += (desiredH - currentHeight) * (10f * dt).coerceIn(0f, 1f)
+        val resolved = collision.resolveWalls(playerX + velX * dt, playerY, playerZ + velZ * dt, WorldData.PLAYER_RADIUS, currentHeight)
+        playerX = resolved.first; playerZ = resolved.second
 
-        // Move horizontally and slide cleanly against walls
-        val nextX = playerX + velX * dt
-        val nextZ = playerZ + velZ * dt
-        val resolved = collision.resolveWalls(nextX, playerY, nextZ, WorldData.PLAYER_RADIUS, currentHeight)
-        playerX = resolved.first
-        playerZ = resolved.second
-
-        // Move vertically and resolve floor
         val nextY = playerY + velY * dt
-        val groundY = collision.queryGroundHeight(playerX, playerZ, playerY, WorldData.STEP_OFFSET)
-        if (groundY.isFinite() && nextY <= groundY && velY <= 0.1f) {
-            playerY = groundY
-            velY = 0f
-            isGrounded = true
-        } else if (groundY.isFinite() && isGrounded && (playerY - groundY) in 0f..0.42f && velY <= 0f) {
-            // Smoothly stick down shallow bridge slopes / curbs
-            playerY = groundY
-            velY = -1.5f
+        val gy = collision.queryGroundHeight(playerX, playerZ, playerY, WorldData.STEP_OFFSET)
+        val wasAir = !isGrounded
+        if (gy.isFinite() && nextY <= gy && velY <= 0.1f) {
+            playerY = gy; velY = 0f; isGrounded = true
+            if (wasAir) particles.emitFootstepDust(playerX, playerY, playerZ)
+        } else if (gy.isFinite() && isGrounded && (playerY - gy) in 0f..0.42f && velY <= 0f) {
+            playerY = gy; velY = -1.5f
         } else {
-            playerY = nextY
-            isGrounded = false
+            playerY = nextY; isGrounded = false
         }
-
-        // Safety respawn if falling into river or off world edge
         if (playerY < WorldData.FALL_RESPAWN_Y) {
-            respawnPlayer()
+            playerX = WorldData.SPAWN_X; playerY = WorldData.SPAWN_Y; playerZ = WorldData.SPAWN_Z; velY = 0f
         }
 
-        // Smooth camera height & head bob + procedural footsteps
         val baseCamY = if (isCrouching) WorldData.CAMERA_CROUCHING_Y else WorldData.CAMERA_STANDING_Y
-        var bobOffset = 0f
+        var bob = 0f
         if (isGrounded && isMoving) {
-            val speedMult = if (isSprinting) 1.38f else if (isCrouching) 0.65f else 1f
-            bobTimer += dt * WorldData.BOB_FREQUENCY * speedMult
+            val sm = if (isSprinting) 1.38f else if (isCrouching) 0.65f else 1f
+            bobTimer += dt * WorldData.BOB_FREQUENCY * sm
+            playerWalkPhase += dt * (if (isSprinting) 11f else 6.8f)
             val s = sin(bobTimer)
-            bobOffset = s * WorldData.BOB_AMPLITUDE * speedMult
+            bob = s * WorldData.BOB_AMPLITUDE * sm
             if (lastStepBob >= -0.7f && s < -0.7f) {
                 audioManager.playFootstep(isSprinting)
+                if (isSprinting) particles.emitFootstepDust(playerX, playerY, playerZ)
             }
             lastStepBob = s
         } else {
-            bobTimer = 0f
-            lastStepBob = 0f
+            bobTimer = 0f; lastStepBob = 0f; playerWalkPhase *= 0.85f
         }
-        currentCamY += ((baseCamY + bobOffset) - currentCamY) * (12f * dt).coerceIn(0f, 1f)
+        currentCamY += ((baseCamY + bob) - currentCamY) * (12f * dt).coerceIn(0f, 1f)
     }
 
     private fun updateTraffic(dt: Float) {
-        val playerPushRadius = 2.15f
-        for (car in cars) {
-            car.pos += car.speed * dt
-            if (car.pos > WorldData.CAR_WRAP_BOUND) car.pos = -WorldData.CAR_WRAP_BOUND
-            if (car.pos < -WorldData.CAR_WRAP_BOUND) car.pos = WorldData.CAR_WRAP_BOUND
+        for (v in vehicles) {
+            v.pos += v.speed * dt
+            if (v.pos > WorldData.CAR_WRAP_BOUND) v.pos = -WorldData.CAR_WRAP_BOUND
+            if (v.pos < -WorldData.CAR_WRAP_BOUND) v.pos = WorldData.CAR_WRAP_BOUND
+            v.wheelAngleDeg = (v.wheelAngleDeg + abs(v.speed) * dt * (if (v.isAuto) 210f else 160f)) % 360f
 
-            val cx = if (car.isXAxis) car.pos else car.laneCoord
-            val cz = if (car.isXAxis) car.laneCoord else car.pos
+            val x = if (v.isXAxis) v.pos else v.laneCoord
+            val z = if (v.isXAxis) v.laneCoord else v.pos
 
-            // Gentle knockback bump if player steps into moving traffic
-            val dx = playerX - cx
-            val dz = playerZ - cz
-            if (abs(dx) < playerPushRadius && abs(dz) < playerPushRadius && playerY < 2.2f) {
+            // Exhaust smoke puffs for nearby vehicles
+            v.exhaustTimer += dt
+            if (v.exhaustTimer >= 0.24f) {
+                v.exhaustTimer = 0f
+                val dxP = x - playerX; val dzP = z - playerZ
+                if (dxP * dxP + dzP * dzP < 48f * 48f) {
+                    val dirX = if (v.isXAxis) (if (v.speed > 0f) 1f else -1f) else 0f
+                    val dirZ = if (!v.isXAxis) (if (v.speed > 0f) 1f else -1f) else 0f
+                    particles.emitExhaust(x, 0.12f, z, dirX, dirZ, v.isAuto)
+                }
+            }
+
+            // Bump pushback if stepping into moving traffic
+            val dx = playerX - x; val dz = playerZ - z
+            val pr = if (v.isAuto) 1.75f else 2.2f
+            if (abs(dx) < pr && abs(dz) < pr && playerY < 2.2f) {
                 val dist = sqrt(dx * dx + dz * dz).coerceAtLeast(0.01f)
-                val nx = dx / dist
-                val nz = dz / dist
-                playerX += nx * 1.6f
-                playerZ += nz * 1.6f
-                velX += nx * 6.5f
-                velZ += nz * 6.5f
-                velY = 3.2f
+                val nx = dx / dist; val nz = dz / dist
+                playerX += nx * 1.5f; playerZ += nz * 1.5f
+                velX += nx * 6.5f; velZ += nz * 6.5f; velY = 3.2f
                 isGrounded = false
                 audioManager.playJump()
             }
@@ -653,16 +846,14 @@ class CityGlRenderer(
         for (i in orbs.indices) {
             if (collectedOrbs[i]) continue
             val p = orbs[i]
-            val dx = playerX - p.x
-            val dz = playerZ - p.z
+            val dx = playerX - p.x; val dz = playerZ - p.z
             val dy = (playerY + currentHeight * 0.5f) - p.y
-            if (dx * dx + dz * dz <= 2.35f * 2.35f && abs(dy) <= 2.6f) {
-                collectedOrbs[i] = true
-                collectedCount++
+            if (dx * dx + dz * dz <= 2.4f * 2.4f && abs(dy) <= 2.6f) {
+                collectedOrbs[i] = true; collectedCount++
                 audioManager.playPickup()
+                particles.emitOrbBurst(p.x, p.y, p.z)
                 if (collectedCount >= orbs.size && !allCollectedNotified) {
-                    allCollectedNotified = true
-                    audioManager.playVictory()
+                    allCollectedNotified = true; audioManager.playVictory()
                 }
                 emitHudSnapshot()
             }
@@ -670,13 +861,11 @@ class CityGlRenderer(
     }
 
     private fun updateDistrictTriggers() {
-        for (zone in WorldData.DISTRICTS) {
-            if (zone.contains(playerX, playerY + 1.0f, playerZ)) {
-                if (currentDistrictId != zone.id) {
-                    currentDistrictId = zone.id
-                    currentDistrictName = zone.displayName
-                    bannerDistrict = zone.displayName
-                    bannerTriggerId++
+        for (z in WorldData.DISTRICTS) {
+            if (z.contains(playerX, playerY + 1.0f, playerZ)) {
+                if (currentDistrictId != z.id) {
+                    currentDistrictId = z.id; currentDistrictName = z.displayName
+                    bannerDistrict = z.displayName; bannerTriggerId++
                     emitHudSnapshot()
                 }
                 break
@@ -684,218 +873,532 @@ class CityGlRenderer(
         }
     }
 
-    private fun renderScene() {
+    // ═══════════════════ MULTI-PASS RENDER PIPELINE ═══════════════════
+    private fun renderPipeline() {
         val preset = WorldData.PRESETS[presetIndex]
-        GLES20.glClearColor(preset.fogColor[0], preset.fogColor[1], preset.fogColor[2], 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val isSunset = if (presetIndex == 1) 1 else 0
 
-        val camX = playerX
-        val camY = playerY + currentCamY
-        val camZ = playerZ
+        // Compute camera position (1P or Third-Person over-shoulder showcase!)
+        val yr = Math.toRadians(yawDeg.toDouble())
+        val pr = Math.toRadians(pitchDeg.toDouble())
+        val lookX = (cos(pr) * sin(yr)).toFloat()
+        val lookY = sin(pr).toFloat()
+        val lookZ = (-cos(pr) * cos(yr)).toFloat()
 
-        val yawRad = Math.toRadians(yawDeg.toDouble())
-        val pitchRad = Math.toRadians(pitchDeg.toDouble())
-        val lookX = (cos(pitchRad) * sin(yawRad)).toFloat()
-        val lookY = sin(pitchRad).toFloat()
-        val lookZ = (-cos(pitchRad) * cos(yawRad)).toFloat()
+        val camDist = if (input.isThirdPerson) 4.4f else 0f
+        var camX = playerX - lookX * camDist
+        var camY = (playerY + currentCamY + (if (input.isThirdPerson) 0.55f else 0f) - lookY * (camDist * 0.55f)).coerceAtLeast(playerY + 0.55f)
+        var camZ = playerZ - lookZ * camDist
+        if (input.isThirdPerson) {
+            val safe = collision.resolveWalls(camX, playerY, camZ, 0.35f, 0.5f)
+            camX = safe.first; camZ = safe.second
+        }
 
+        // 1. Directional Sun Shadow Map Pass (1024x1024 depth FBO)
+        val sunPosX = playerX + preset.sunDir[0] * 78f
+        val sunPosY = playerY + preset.sunDir[1] * 78f
+        val sunPosZ = playerZ + preset.sunDir[2] * 78f
+        Matrix.orthoM(lightProj, 0, -56f, 56f, -56f, 56f, 10f, 190f)
+        Matrix.setLookAtM(lightView, 0, sunPosX, sunPosY, sunPosZ, playerX, playerY, playerZ, 0f, 1f, 0f)
+        Matrix.multiplyMM(lightVp, 0, lightProj, 0, lightView, 0)
+        renderShadowPass()
+
+        // 2. Planar Reflection FBO Pass (mirrored camera across river surface Y = -1.25f)
+        val waterY = -1.25f
+        val mCamY = 2f * waterY - camY
+        val mLookY = -lookY
+        Matrix.setLookAtM(reflView, 0, camX, mCamY, camZ, camX + lookX, mCamY + mLookY, camZ + lookZ, 0f, 1f, 0f)
+        Matrix.multiplyMM(reflVp, 0, projMatrix, 0, reflView, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, planarFbo)
+        GLES30.glViewport(0, 0, reflW, reflH)
+        renderColorPass(preset, isSunset, camX, mCamY, camZ, lookX, mLookY, lookZ, reflVp, useShadow = 0, usePlanar = 0, useSsr = 0, useClip = 1, clipY = -1.35f, drawWater = false, drawFx = false)
+
+        // 3. Screen-Space Reflection (SSR) Pre-Pass (captures live opaque world for glass/clearcoat reflections!)
         Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, camX + lookX, camY + lookY, camZ + lookZ, 0f, 1f, 0f)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ssrFbo)
+        GLES30.glViewport(0, 0, reflW, reflH)
+        renderColorPass(preset, isSunset, camX, camY, camZ, lookX, lookY, lookZ, vpMatrix, useShadow = 1, usePlanar = 0, useSsr = 0, useClip = 0, clipY = -99f, drawWater = false, drawFx = false)
 
-        // 1. Sky dome (no depth write)
-        Matrix.setLookAtM(skyViewMatrix, 0, 0f, 0f, 0f, lookX, lookY, lookZ, 0f, 1f, 0f)
-        Matrix.multiplyMM(skyVpMatrix, 0, projMatrix, 0, skyViewMatrix, 0)
+        // 4. Final High-Quality Main Screen Pass
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, screenW, screenH)
+        renderColorPass(preset, isSunset, camX, camY, camZ, lookX, lookY, lookZ, vpMatrix, useShadow = 1, usePlanar = 1, useSsr = 1, useClip = 0, clipY = -99f, drawWater = true, drawFx = true)
+    }
 
-        GLES20.glDepthMask(false)
-        GLES20.glUseProgram(skyProgram)
-        GLES20.glUniformMatrix4fv(skyMvp, 1, false, skyVpMatrix, 0)
-        GLES20.glUniform3fv(skyZenith, 1, preset.skyZenith, 0)
-        GLES20.glUniform3fv(skyHorizon, 1, preset.skyHorizon, 0)
-        GLES20.glUniform3fv(skySunDir, 1, preset.sunDir, 0)
-        GLES20.glUniform3fv(skySunColor, 1, preset.sunDiscColor, 0)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, skyVbo)
-        GLES20.glEnableVertexAttribArray(skyPos)
-        GLES20.glVertexAttribPointer(skyPos, 3, GLES20.GL_FLOAT, false, 0, 0)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, skyVertCount)
-        GLES20.glDisableVertexAttribArray(skyPos)
+    private fun renderShadowPass() {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo)
+        GLES30.glViewport(0, 0, shadowSize, shadowSize)
+        GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+        GLES30.glUseProgram(depthProg)
+        GLES30.glEnableVertexAttribArray(0)
 
-        // 2. Twinkling night / twilight stars
-        if (preset.starAlpha > 0.02f) {
-            GLES20.glEnable(GLES20.GL_BLEND)
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            GLES20.glUseProgram(starProgram)
-            GLES20.glUniformMatrix4fv(starMvp, 1, false, skyVpMatrix, 0)
-            GLES20.glUniform1f(starAlpha, preset.starAlpha * (0.85f + 0.15f * sin(simTime * 1.4f)))
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, starVbo)
-            GLES20.glEnableVertexAttribArray(starPos)
-            GLES20.glVertexAttribPointer(starPos, 3, GLES20.GL_FLOAT, false, 0, 0)
-            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, starCount)
-            GLES20.glDisableVertexAttribArray(starPos)
-            GLES20.glDisable(GLES20.GL_BLEND)
+        GLES30.glUniformMatrix4fv(uLightMvp, 1, false, lightVp, 0)
+        for (p in gpuPrimitives) {
+            if (p.isWater || p.meshName == "TerrainAndGround" || p.meshName == "StreetProps") continue
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vbo)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 32, 0)
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
         }
-        GLES20.glDepthMask(true)
+        // Cast shadows for player in 3P and nearby vehicles
+        if (input.isThirdPerson) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, playerX, playerY + 0.9f, playerZ)
+            Matrix.multiplyMM(tmpMvp, 0, lightVp, 0, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uLightMvp, 1, false, tmpMvp, 0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, humanTorsoMesh.vbo)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, humanTorsoMesh.ibo)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, humanTorsoMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        }
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    }
 
-        // 3. Setup main scene shader uniforms
-        GLES20.glUseProgram(sceneProgram)
-        GLES20.glUniform3f(uCamPos, camX, camY, camZ)
-        GLES20.glUniform3fv(uSunDir, 1, preset.sunDir, 0)
-        GLES20.glUniform3fv(uSunColor, 1, preset.sunColor, 0)
-        GLES20.glUniform1f(uSunIntensity, preset.sunIntensity)
-        GLES20.glUniform3fv(uAmbientSky, 1, preset.ambientSky, 0)
-        GLES20.glUniform3fv(uAmbientGround, 1, preset.ambientGround, 0)
-        GLES20.glUniform3fv(uFogColor, 1, preset.fogColor, 0)
-        GLES20.glUniform1f(uFogDensity, preset.fogDensity)
-        GLES20.glUniform1f(uTime, simTime)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1i(uTex, 0)
+    private fun renderColorPass(
+        preset: AtmospherePreset, isSunset: Int,
+        camX: Float, camY: Float, camZ: Float,
+        lookX: Float, lookY: Float, lookZ: Float,
+        activeVp: FloatArray,
+        useShadow: Int, usePlanar: Int, useSsr: Int,
+        useClip: Int, clipY: Float,
+        drawWater: Boolean, drawFx: Boolean
+    ) {
+        GLES30.glClearColor(preset.fogColor[0], preset.fogColor[1], preset.fogColor[2], 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glEnableVertexAttribArray(aNorm)
-        GLES20.glEnableVertexAttribArray(aUv)
+        // A. Sky Dome with volumetric sun halo & drifting clouds
+        Matrix.setLookAtM(skyView, 0, 0f, 0f, 0f, lookX, lookY, lookZ, 0f, 1f, 0f)
+        Matrix.multiplyMM(skyVp, 0, projMatrix, 0, skyView, 0)
+        GLES30.glDepthMask(false)
+        GLES30.glUseProgram(skyProg)
+        GLES30.glUniformMatrix4fv(skyMvp, 1, false, skyVp, 0)
+        GLES30.glUniform3fv(skyZenith, 1, preset.skyZenith, 0)
+        GLES30.glUniform3fv(skyHorizon, 1, preset.skyHorizon, 0)
+        GLES30.glUniform3fv(skySunDir, 1, preset.sunDir, 0)
+        GLES30.glUniform3fv(skySunColor, 1, preset.sunDiscColor, 0)
+        GLES30.glUniform1f(skyTime, simTime)
+        GLES30.glUniform1i(skyIsSunset, isSunset)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skyVbo)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, skyVertCount)
+        GLES30.glDisableVertexAttribArray(0)
 
-        // Draw opaque city GLB geometry
-        Matrix.setIdentityM(modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(uMvp, 1, false, vpMatrix, 0)
-        GLES20.glUniform1i(uIsWater, 0)
+        // B. Night / Twilight Stars
+        if (preset.starAlpha > 0.02f) {
+            GLES30.glEnable(GLES30.GL_BLEND)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glUseProgram(starProg)
+            GLES30.glUniformMatrix4fv(starMvp, 1, false, skyVp, 0)
+            GLES30.glUniform1f(starAlpha, preset.starAlpha * (0.85f + 0.15f * sin(simTime * 1.4f)))
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, starVbo)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+            GLES30.glDrawArrays(GLES30.GL_POINTS, 0, starCount)
+            GLES30.glDisableVertexAttribArray(0)
+            GLES30.glDisable(GLES30.GL_BLEND)
+        }
+        GLES30.glDepthMask(true)
+
+        // C. Cook-Torrance PBR Scene Pass
+        GLES30.glUseProgram(pbrProg)
+        GLES30.glUniform3f(uCamPos, camX, camY, camZ)
+        GLES30.glUniform3fv(uSunDir, 1, preset.sunDir, 0)
+        GLES30.glUniform3fv(uSunColor, 1, preset.sunColor, 0)
+        GLES30.glUniform1f(uSunIntensity, preset.sunIntensity)
+        GLES30.glUniform3fv(uAmbientSky, 1, preset.ambientSky, 0)
+        GLES30.glUniform3fv(uAmbientGround, 1, preset.ambientGround, 0)
+        GLES30.glUniform3fv(uFogColor, 1, preset.fogColor, 0)
+        GLES30.glUniform1f(uFogDensity, preset.fogDensity)
+        GLES30.glUniform1f(uTime, simTime)
+        GLES30.glUniform1i(uIsSunset, isSunset)
+        GLES30.glUniform1i(uUseClip, useClip)
+        GLES30.glUniform1f(uClipY, clipY)
+        GLES30.glUniformMatrix4fv(uLightVp, 1, false, lightVp, 0)
+        GLES30.glUniformMatrix4fv(uReflVp, 1, false, reflVp, 0)
+
+        GLES30.glUniform1i(uHasShadow, useShadow)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowTex); GLES30.glUniform1i(uShadowMap, 1)
+        GLES30.glUniform1i(uHasPlanarRefl, usePlanar)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, planarTex); GLES30.glUniform1i(uPlanarReflMap, 2)
+        GLES30.glUniform1i(uHasSsr, useSsr)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ssrTex); GLES30.glUniform1i(uSsrColorMap, 3)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glUniform1i(uTex, 0)
+
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glEnableVertexAttribArray(2)
+        GLES30.glUniformMatrix4fv(uModel, 1, false, identity, 0)
+        GLES30.glUniformMatrix4fv(uMvp, 1, false, activeVp, 0)
+        GLES30.glUniform1i(uIsWater, 0)
 
         for (p in gpuPrimitives) {
             if (p.isWater) continue
             drawGlbPrim(p, preset.emissiveBoost)
         }
 
-        // Draw AI Traffic Cars
-        drawTrafficCars(preset.emissiveBoost)
+        // Detailed Sports Cars & Auto-Rickshaws
+        drawDetailedTraffic(activeVp, preset.emissiveBoost)
 
-        // Draw Glowing City Orbs & compass halos
-        drawCollectibleOrbs()
+        // Articulated NPC Pedestrians
+        drawNpcCharacters(activeVp)
 
-        // Draw translucent animated Water surfaces last
-        GLES20.glEnable(GLES20.GL_BLEND)
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glDepthMask(false)
-        Matrix.setIdentityM(modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(uMvp, 1, false, vpMatrix, 0)
-        GLES20.glUniform1i(uIsWater, 1)
-        for (p in gpuPrimitives) {
-            if (!p.isWater) continue
-            drawGlbPrim(p, preset.emissiveBoost)
+        // Visible Articulated Player Character in 3P mode!
+        if (input.isThirdPerson && drawFx) {
+            drawHumanCharacter(
+                activeVp, playerX, playerY, playerZ,
+                yawDeg + 180f, playerWalkPhase, isCrouching,
+                shirt = floatArrayOf(0.96f, 0.96f, 0.98f), // Velocity white/orange racing jacket
+                pants = floatArrayOf(0.11f, 0.14f, 0.20f),
+                skin = floatArrayOf(0.86f, 0.67f, 0.52f),
+                cap = floatArrayOf(0.95f, 0.32f, 0.12f),
+                withBackpack = true
+            )
         }
-        GLES20.glDepthMask(true)
-        GLES20.glDisable(GLES20.GL_BLEND)
 
-        GLES20.glDisableVertexAttribArray(aPos)
-        GLES20.glDisableVertexAttribArray(aNorm)
-        GLES20.glDisableVertexAttribArray(aUv)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
-        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
+        // Glowing City Orbs
+        drawCollectibleOrbs(activeVp, preset.emissiveBoost)
+
+        // Water (with real Planar Reflection FBO!)
+        if (drawWater) {
+            GLES30.glEnable(GLES30.GL_BLEND)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDepthMask(false)
+            GLES30.glUniformMatrix4fv(uModel, 1, false, identity, 0)
+            GLES30.glUniformMatrix4fv(uMvp, 1, false, activeVp, 0)
+            GLES30.glUniform1i(uIsWater, 1)
+            for (p in gpuPrimitives) { if (p.isWater) drawGlbPrim(p, preset.emissiveBoost) }
+            GLES30.glDepthMask(true)
+            GLES30.glDisable(GLES30.GL_BLEND)
+        }
+
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDisableVertexAttribArray(2)
+
+        // D. Hardware Instancing (48 Flapping Boids Birds + 36 Roadside Bollards!)
+        if (drawFx) {
+            drawInstancedBoids(activeVp, preset, camX, camY, camZ)
+            drawInstancedBollards(activeVp, preset, camX, camY, camZ)
+            drawVolumetricLighting(activeVp, preset, camX, camY, camZ)
+            drawParticles(activeVp, camX, camY, camZ)
+        }
     }
 
     private fun drawGlbPrim(p: GpuPrim, emissiveBoost: Float) {
         val m = p.mat
-        GLES20.glUniform4fv(uBaseColor, 1, m.baseColor, 0)
-        GLES20.glUniform3f(uEmissive, m.emissive[0] * emissiveBoost, m.emissive[1] * emissiveBoost, m.emissive[2] * emissiveBoost)
-        GLES20.glUniform1f(uMetallic, m.metallic)
-        GLES20.glUniform1f(uRoughness, m.roughness)
+        GLES30.glUniform4fv(uBaseColor, 1, m.baseColor, 0)
+        GLES30.glUniform3f(uEmissive, m.emissive[0] * emissiveBoost, m.emissive[1] * emissiveBoost, m.emissive[2] * emissiveBoost)
+        GLES30.glUniform1f(uMetallic, m.metallic)
+        GLES30.glUniform1f(uRoughness, m.roughness)
         if (p.glTextureId != 0) {
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p.glTextureId)
-            GLES20.glUniform1i(uUseTex, 1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, p.glTextureId)
+            GLES30.glUniform1i(uUseTex, 1)
         } else {
-            GLES20.glUniform1i(uUseTex, 0)
+            GLES30.glUniform1i(uUseTex, 0)
         }
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, p.vbo)
-        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 32, 0)
-        GLES20.glVertexAttribPointer(aNorm, 3, GLES20.GL_FLOAT, false, 32, 12)
-        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 32, 24)
-        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, p.indexCount, GLES20.GL_UNSIGNED_SHORT, 0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, p.vbo)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 32, 0)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 32, 12)
+        GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 32, 24)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, p.ibo)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
     }
 
-    private fun drawTrafficCars(emissiveBoost: Float) {
-        GLES20.glDisableVertexAttribArray(aUv)
-        GLES20.glUniform1i(uUseTex, 0)
-        GLES20.glUniform1i(uIsWater, 0)
-        val headlightGlow = 0.7f + emissiveBoost * 0.9f
-        val taillightGlow = 0.6f + emissiveBoost * 0.8f
+    private fun drawDetailedTraffic(activeVp: FloatArray, emissiveBoost: Float) {
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glUniform1i(uUseTex, 0)
+        GLES30.glUniform1i(uIsWater, 0)
+        val hGlow = 0.85f + emissiveBoost * 1.15f
+        val tGlow = 0.70f + emissiveBoost * 0.95f
 
-        val wheelOffsets = arrayOf(
-            floatArrayOf(-1.02f, 0f, 1.25f),
-            floatArrayOf(1.02f, 0f, 1.25f),
-            floatArrayOf(-1.02f, 0f, -1.25f),
-            floatArrayOf(1.02f, 0f, -1.25f)
+        val carWheelPos = arrayOf(
+            floatArrayOf(-0.98f, 0.36f, 1.32f), floatArrayOf(0.98f, 0.36f, 1.32f),
+            floatArrayOf(-0.98f, 0.36f, -1.28f), floatArrayOf(0.98f, 0.36f, -1.28f)
+        )
+        val autoWheelPos = arrayOf(
+            floatArrayOf(0f, 0.26f, 1.10f),
+            floatArrayOf(-0.62f, 0.26f, -0.88f), floatArrayOf(0.62f, 0.26f, -0.88f)
         )
 
-        for (car in cars) {
-            val x = if (car.isXAxis) car.pos else car.laneCoord
-            val z = if (car.isXAxis) car.laneCoord else car.pos
-            val rotY = if (car.isXAxis) {
-                if (car.speed > 0f) 90f else -90f
-            } else {
-                if (car.speed > 0f) 0f else 180f
-            }
-            // Bridge arch slight lift across X ∈ [42, 82]
-            val groundLift = if (x in 38f..86f) 1.48f * sin(((x - 38f) / 48f) * PI).toFloat().coerceAtLeast(0f) else 0f
+        for (v in vehicles) {
+            val x = if (v.isXAxis) v.pos else v.laneCoord
+            val z = if (v.isXAxis) v.laneCoord else v.pos
+            val rotY = if (v.isXAxis) (if (v.speed > 0f) 90f else -90f) else (if (v.speed > 0f) 0f else 180f)
+            val lift = if (x in 38f..86f) 1.48f * sin(((x - 38f) / 48f) * PI).toFloat().coerceAtLeast(0f) else 0f
 
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, x, 0.12f + groundLift, z)
+            Matrix.translateM(modelMatrix, 0, x, 0.08f + lift, z)
             Matrix.rotateM(modelMatrix, 0, rotY, 0f, 1f, 0f)
-            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+            Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
 
-            // Body
-            drawSimpleMesh(carBodyMesh, car.color[0], car.color[1], car.color[2], 1f, 0f, 0f, 0f, 0.45f, 0.35f)
-            // Cabin glass
-            drawSimpleMesh(carCabinMesh, 0.12f, 0.17f, 0.25f, 1f, 0f, 0f, 0f, 0.72f, 0.22f)
-            // Headlights
-            drawSimpleMesh(carHeadlightMesh, 1f, 0.96f, 0.80f, 1f, 1f * headlightGlow, 0.93f * headlightGlow, 0.65f * headlightGlow, 0f, 0.2f)
-            // Taillights
-            drawSimpleMesh(carTaillightMesh, 1f, 0.18f, 0.16f, 1f, 1f * taillightGlow, 0.15f * taillightGlow, 0.12f * taillightGlow, 0f, 0.2f)
+            if (!v.isAuto) {
+                // Sculpted Sports Car!
+                drawSimpleMesh(carBodyMesh, v.color[0], v.color[1], v.color[2], 1f, 0f, 0f, 0f, 0.62f, 0.20f)
+                drawSimpleMesh(carStripeMesh, v.stripeColor[0], v.stripeColor[1], v.stripeColor[2], 1f, 0f, 0f, 0f, 0.45f, 0.24f)
+                drawSimpleMesh(carTrimMesh, 0.11f, 0.12f, 0.14f, 1f, 0f, 0f, 0f, 0.55f, 0.40f)
+                drawSimpleMesh(carGlassMesh, 0.08f, 0.13f, 0.22f, 1f, 0f, 0f, 0f, 0.85f, 0.12f)
+                drawSimpleMesh(carHeadMesh, 1f, 0.96f, 0.82f, 1f, 1f * hGlow, 0.94f * hGlow, 0.72f * hGlow, 0f, 0.18f)
+                drawSimpleMesh(carTailMesh, 1f, 0.16f, 0.14f, 1f, 1f * tGlow, 0.14f * tGlow, 0.12f * tGlow, 0f, 0.18f)
 
-            // Wheels
-            val wheelMat = FloatArray(16)
-            val wheelMvp = FloatArray(16)
-            for (wo in wheelOffsets) {
-                Matrix.translateM(wheelMat, 0, modelMatrix, 0, wo[0], wo[1], wo[2])
-                Matrix.multiplyMM(wheelMvp, 0, vpMatrix, 0, wheelMat, 0)
-                GLES20.glUniformMatrix4fv(uModel, 1, false, wheelMat, 0)
-                GLES20.glUniformMatrix4fv(uMvp, 1, false, wheelMvp, 0)
-                drawSimpleMesh(carWheelMesh, 0.10f, 0.11f, 0.13f, 1f, 0f, 0f, 0f, 0.1f, 0.85f)
+                for (wp in carWheelPos) {
+                    Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, wp[0], wp[1], wp[2])
+                    Matrix.rotateM(tmpMatrix, 0, v.wheelAngleDeg, 1f, 0f, 0f)
+                    Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+                    GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+                    GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+                    drawSimpleMesh(carTireMesh, 0.09f, 0.10f, 0.11f, 1f, 0f, 0f, 0f, 0.05f, 0.86f)
+                    drawSimpleMesh(carRimMesh, 0.78f, 0.80f, 0.84f, 1f, 0f, 0f, 0f, 0.90f, 0.22f)
+                }
+            } else {
+                // Iconic 3-Wheel Green & Yellow Auto-Rickshaw ("Auto")!
+                drawSimpleMesh(autoBodyMesh, 0.06f, 0.56f, 0.28f, 1f, 0f, 0f, 0f, 0.28f, 0.42f)
+                drawSimpleMesh(autoCanopyMesh, 0.98f, 0.78f, 0.10f, 1f, 0f, 0f, 0f, 0.12f, 0.58f)
+                drawSimpleMesh(autoFrameMesh, 0.76f, 0.79f, 0.82f, 1f, 0f, 0f, 0f, 0.85f, 0.26f)
+                drawSimpleMesh(autoGlassMesh, 0.16f, 0.26f, 0.36f, 1f, 0f, 0f, 0f, 0.80f, 0.14f)
+                drawSimpleMesh(autoIntMesh, 0.18f, 0.18f, 0.22f, 1f, 0.05f * emissiveBoost, 0.04f * emissiveBoost, 0.01f, 0.05f, 0.85f)
+                drawSimpleMesh(autoHeadMesh, 1f, 0.95f, 0.76f, 1f, 1f * hGlow, 0.88f * hGlow, 0.56f * hGlow, 0f, 0.2f)
+                drawSimpleMesh(autoTailMesh, 1f, 0.18f, 0.14f, 1f, 1f * tGlow, 0.16f * tGlow, 0.12f * tGlow, 0f, 0.2f)
+
+                for (wp in autoWheelPos) {
+                    Matrix.translateM(tmpMatrix, 0, modelMatrix, 0, wp[0], wp[1], wp[2])
+                    Matrix.rotateM(tmpMatrix, 0, v.wheelAngleDeg, 1f, 0f, 0f)
+                    Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+                    GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+                    GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+                    drawSimpleMesh(autoTireMesh, 0.09f, 0.10f, 0.11f, 1f, 0f, 0f, 0f, 0.05f, 0.88f)
+                    drawSimpleMesh(autoRimMesh, 0.82f, 0.78f, 0.62f, 1f, 0f, 0f, 0f, 0.82f, 0.28f)
+                }
             }
         }
-        GLES20.glEnableVertexAttribArray(aUv)
+        GLES30.glEnableVertexAttribArray(2)
     }
 
-    private fun drawCollectibleOrbs() {
-        GLES20.glDisableVertexAttribArray(aUv)
-        GLES20.glUniform1i(uUseTex, 0)
-        GLES20.glUniform1i(uIsWater, 0)
-        val pulse = 0.85f + 0.25f * sin(simTime * 4.2f)
+    private fun drawNpcCharacters(activeVp: FloatArray) {
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glUniform1i(uUseTex, 0)
+        GLES30.glUniform1i(uIsWater, 0)
+        for (a in npcs.agents) {
+            drawHumanCharacter(activeVp, a.x, 0.02f, a.z, a.yawDeg, a.walkPhase, false, a.shirtColor, a.pantsColor, a.skinColor, a.capColor, false)
+        }
+        GLES30.glEnableVertexAttribArray(2)
+    }
+
+    private fun drawHumanCharacter(
+        activeVp: FloatArray,
+        x: Float, y: Float, z: Float,
+        yawDeg: Float, walkPhase: Float, crouching: Boolean,
+        shirt: FloatArray, pants: FloatArray, skin: FloatArray, cap: FloatArray,
+        withBackpack: Boolean
+    ) {
+        val crouchDrop = if (crouching) -0.34f else 0f
+        val swing = sin(walkPhase) * (if (abs(walkPhase) > 0.05f) 28f else 0f)
+        val bob = abs(sin(walkPhase)) * 0.045f
+
+        val root = FloatArray(16)
+        Matrix.setIdentityM(root, 0)
+        Matrix.translateM(root, 0, x, y + bob + crouchDrop, z)
+        Matrix.rotateM(root, 0, yawDeg, 0f, 1f, 0f)
+
+        fun part(tx: Float, ty: Float, tz: Float, rotX: Float, mesh: GpuSimpleMesh, c: FloatArray, metal: Float, rough: Float) {
+            Matrix.translateM(tmpMatrix, 0, root, 0, tx, ty, tz)
+            if (rotX != 0f) Matrix.rotateM(tmpMatrix, 0, rotX, 1f, 0f, 0f)
+            Matrix.multiplyMM(tmpMvp, 0, activeVp, 0, tmpMatrix, 0)
+            GLES30.glUniformMatrix4fv(uModel, 1, false, tmpMatrix, 0)
+            GLES30.glUniformMatrix4fv(uMvp, 1, false, tmpMvp, 0)
+            drawSimpleMesh(mesh, c[0], c[1], c[2], 1f, 0f, 0f, 0f, metal, rough)
+        }
+
+        // Torso & Backpack
+        part(0f, 1.07f, 0f, if (crouching) 18f else 0f, humanTorsoMesh, shirt, 0.08f, 0.65f)
+        if (withBackpack) part(0f, 1.09f, 0f, if (crouching) 18f else 0f, humanPackMesh, floatArrayOf(0.18f, 0.22f, 0.28f), 0.15f, 0.72f)
+        // Head & Cap
+        part(0f, 1.54f, 0f, 0f, humanHeadMesh, skin, 0.02f, 0.75f)
+        part(0f, 1.58f, 0f, 0f, humanCapMesh, cap, 0.15f, 0.50f)
+        // Swinging Arms
+        part(-0.27f, 1.29f, 0f, -swing, humanArmMesh, shirt, 0.06f, 0.68f)
+        part(0.27f, 1.29f, 0f, swing, humanArmMesh, shirt, 0.06f, 0.68f)
+        // Striding Legs & Shoes
+        part(-0.11f, 0.77f, 0f, swing, humanLegMesh, pants, 0.04f, 0.78f)
+        part(-0.11f, 0.77f, 0f, swing, humanShoeMesh, floatArrayOf(0.92f, 0.36f, 0.16f), 0.1f, 0.55f)
+        part(0.11f, 0.77f, 0f, -swing, humanLegMesh, pants, 0.04f, 0.78f)
+        part(0.11f, 0.77f, 0f, -swing, humanShoeMesh, floatArrayOf(0.92f, 0.36f, 0.16f), 0.1f, 0.55f)
+    }
+
+    private fun drawCollectibleOrbs(activeVp: FloatArray, emissiveBoost: Float) {
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glUniform1i(uUseTex, 0)
+        GLES30.glUniform1i(uIsWater, 0)
+        val pulse = 0.85f + 0.30f * sin(simTime * 4.4f) + emissiveBoost * 0.18f
 
         for (i in WorldData.COLLECTIBLE_ORBS.indices) {
             if (collectedOrbs[i]) continue
             val p = WorldData.COLLECTIBLE_ORBS[i]
             val bobY = p.y + sin(simTime * 2.4f + i * 0.9f) * 0.28f
 
-            // Glowing golden core sphere
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, p.x, bobY, p.z)
             Matrix.rotateM(modelMatrix, 0, simTime * 90f, 0f, 1f, 0f)
-            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
-            drawSimpleMesh(orbSphereMesh, 1.0f, 0.86f, 0.20f, 1f, 1.0f * pulse, 0.72f * pulse, 0.14f * pulse, 0.4f, 0.2f)
+            Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+            drawSimpleMesh(orbSphereMesh, 1.0f, 0.86f, 0.20f, 1f, 1.0f * pulse, 0.72f * pulse, 0.14f * pulse, 0.6f, 0.16f)
 
-            // Tilted spinning compass halo ring
             Matrix.rotateM(modelMatrix, 0, 28f, 1f, 0f, 0f)
-            Matrix.rotateM(modelMatrix, 0, simTime * 130f, 0f, 1f, 0f)
-            Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
-            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
-            drawSimpleMesh(orbHaloMesh, 0.22f, 0.78f, 1.0f, 1f, 0.25f * pulse, 0.82f * pulse, 1.0f * pulse, 0.6f, 0.25f)
+            Matrix.rotateM(modelMatrix, 0, simTime * 135f, 0f, 1f, 0f)
+            Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+            drawSimpleMesh(orbHaloMesh, 0.22f, 0.78f, 1.0f, 1f, 0.25f * pulse, 0.82f * pulse, 1.0f * pulse, 0.75f, 0.2f)
         }
-        GLES20.glEnableVertexAttribArray(aUv)
+        GLES30.glEnableVertexAttribArray(2)
+    }
+
+    private fun drawInstancedBoids(activeVp: FloatArray, preset: AtmospherePreset, camX: Float, camY: Float, camZ: Float) {
+        for (i in 0 until boids.count) {
+            boidPosBuf[i * 4] = boids.px[i]
+            boidPosBuf[i * 4 + 1] = boids.py[i]
+            boidPosBuf[i * 4 + 2] = boids.pz[i]
+            boidPosBuf[i * 4 + 3] = boids.scale[i]
+            boidYawBuf[i * 2] = Math.toRadians(boids.yawDeg(i).toDouble()).toFloat()
+            boidYawBuf[i * 2 + 1] = boids.phase[i]
+        }
+        boidPosFb.position(0); boidPosFb.put(boidPosBuf).position(0)
+        boidYawFb.position(0); boidYawFb.put(boidYawBuf).position(0)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, boidInstPosVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, boidPosBuf.size * 4, boidPosFb)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, boidInstYawVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, boidYawBuf.size * 4, boidYawFb)
+
+        GLES30.glUseProgram(instProg)
+        GLES30.glUniformMatrix4fv(instVp, 1, false, activeVp, 0)
+        GLES30.glUniform1f(instFlapAmp, 0.42f)
+        GLES30.glUniform1f(instTime, simTime)
+        GLES30.glUniform3f(instCamPos, camX, camY, camZ)
+        GLES30.glUniform3fv(instSunDir, 1, preset.sunDir, 0)
+        GLES30.glUniform3fv(instSunColor, 1, preset.sunColor, 0)
+        GLES30.glUniform3fv(instAmbientSky, 1, preset.ambientSky, 0)
+        GLES30.glUniform3fv(instFogColor, 1, preset.fogColor, 0)
+        GLES30.glUniform1f(instFogDensity, preset.fogDensity)
+        GLES30.glUniform3f(instEmissiveAdd, 0f, 0f, 0f)
+
+        GLES30.glBindVertexArray(boidVao)
+        GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, boidIndexCount, GLES30.GL_UNSIGNED_SHORT, 0, boids.count)
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun drawInstancedBollards(activeVp: FloatArray, preset: AtmospherePreset, camX: Float, camY: Float, camZ: Float) {
+        GLES30.glUseProgram(instProg)
+        GLES30.glUniformMatrix4fv(instVp, 1, false, activeVp, 0)
+        GLES30.glUniform1f(instFlapAmp, 0f)
+        GLES30.glUniform1f(instTime, simTime)
+        GLES30.glUniform3f(instCamPos, camX, camY, camZ)
+        GLES30.glUniform3fv(instSunDir, 1, preset.sunDir, 0)
+        GLES30.glUniform3fv(instSunColor, 1, preset.sunColor, 0)
+        GLES30.glUniform3fv(instAmbientSky, 1, preset.ambientSky, 0)
+        GLES30.glUniform3fv(instFogColor, 1, preset.fogColor, 0)
+        GLES30.glUniform1f(instFogDensity, preset.fogDensity)
+        val em = if (presetIndex == 0) 0.02f else preset.emissiveBoost * 0.22f
+        GLES30.glUniform3f(instEmissiveAdd, 1.0f * em, 0.72f * em, 0.28f * em)
+
+        GLES30.glBindVertexArray(bollardVao)
+        GLES30.glDrawElementsInstanced(GLES30.GL_TRIANGLES, bollardIndexCount, GLES30.GL_UNSIGNED_SHORT, 0, bollardCount)
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun drawVolumetricLighting(activeVp: FloatArray, preset: AtmospherePreset, camX: Float, camY: Float, camZ: Float) {
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE) // Additive volumetric scattering!
+        GLES30.glDepthMask(false)
+        GLES30.glUseProgram(volProg)
+        GLES30.glUniform3f(volCamPos, camX, camY, camZ)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glEnableVertexAttribArray(1)
+
+        // 1. Streetlamp volumetric glow cones (strong during Sunset & Night!)
+        val lampAlpha = when (presetIndex) { 1 -> 0.26f; 2 -> 0.34f; else -> 0.04f }
+        if (lampAlpha > 0.03f) {
+            GLES30.glUniform3f(volRayColor, 1.0f, 0.76f, 0.38f)
+            GLES30.glUniform1f(volRayAlpha, lampAlpha)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, lampConeMesh.vbo)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+            GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+            GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, lampConeMesh.ibo)
+            for (lp in lampSpots) {
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, lp[0], lp[1], lp[2])
+                Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
+                GLES30.glUniformMatrix4fv(volModel, 1, false, modelMatrix, 0)
+                GLES30.glUniformMatrix4fv(volMvp, 1, false, mvpMatrix, 0)
+                GLES30.glDrawElements(GLES30.GL_TRIANGLES, lampConeMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+            }
+        }
+
+        // 2. Massive diagonal golden SUNSET Volumetric God-Ray shafts streaming through the skyline!
+        val shaftAlpha = when (presetIndex) { 1 -> 0.14f; 0 -> 0.045f; else -> 0.02f }
+        GLES30.glUniform3f(volRayColor, preset.sunColor[0], preset.sunColor[1], preset.sunColor[2])
+        GLES30.glUniform1f(volRayAlpha, shaftAlpha)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sunShaftMesh.vbo)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, sunShaftMesh.ibo)
+        val shaftAnchors = arrayOf(
+            floatArrayOf(-50f, 68f, -20f), floatArrayOf(-12f, 72f, -35f),
+            floatArrayOf(28f, 64f, -10f), floatArrayOf(65f, 62f, 5f)
+        )
+        for (sa in shaftAnchors) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, sa[0], sa[1], sa[2])
+            Matrix.rotateM(modelMatrix, 0, 28f, 0f, 0f, 1f)
+            Matrix.rotateM(modelMatrix, 0, 22f, 1f, 0f, 0f)
+            Matrix.multiplyMM(mvpMatrix, 0, activeVp, 0, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(volModel, 1, false, modelMatrix, 0)
+            GLES30.glUniformMatrix4fv(volMvp, 1, false, mvpMatrix, 0)
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, sunShaftMesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
+        }
+
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
+    private fun drawParticles(activeVp: FloatArray, camX: Float, camY: Float, camZ: Float) {
+        partPosFb.position(0); partPosFb.put(particles.pos).position(0)
+        partColFb.position(0); partColFb.put(particles.col).position(0)
+        partSizeFb.position(0); partSizeFb.put(particles.size).position(0)
+
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
+        GLES30.glDepthMask(false)
+        GLES30.glUseProgram(partProg)
+        GLES30.glUniformMatrix4fv(partVp, 1, false, activeVp, 0)
+        GLES30.glUniform3f(partCamPos, camX, camY, camZ)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, partPosVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, particles.pos.size * 4, partPosFb)
+        GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, 0)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, partColVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, particles.col.size * 4, partColFb)
+        GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, 0, 0)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, partSizeVbo)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, particles.size.size * 4, partSizeFb)
+        GLES30.glEnableVertexAttribArray(2); GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, 0, 0)
+
+        GLES30.glDrawArrays(GLES30.GL_POINTS, 0, particles.maxParticles)
+
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glDisableVertexAttribArray(1)
+        GLES30.glDisableVertexAttribArray(2)
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
     }
 
     private fun drawSimpleMesh(
@@ -904,59 +1407,38 @@ class CityGlRenderer(
         er: Float, eg: Float, eb: Float,
         metallic: Float, roughness: Float
     ) {
-        GLES20.glUniform4f(uBaseColor, r, g, b, a)
-        GLES20.glUniform3f(uEmissive, er, eg, eb)
-        GLES20.glUniform1f(uMetallic, metallic)
-        GLES20.glUniform1f(uRoughness, roughness)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, mesh.vbo)
-        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 24, 0)
-        GLES20.glVertexAttribPointer(aNorm, 3, GLES20.GL_FLOAT, false, 24, 12)
-        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, mesh.ibo)
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.indexCount, GLES20.GL_UNSIGNED_SHORT, 0)
+        GLES30.glUniform4f(uBaseColor, r, g, b, a)
+        GLES30.glUniform3f(uEmissive, er, eg, eb)
+        GLES30.glUniform1f(uMetallic, metallic)
+        GLES30.glUniform1f(uRoughness, roughness)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, mesh.vbo)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, mesh.ibo)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indexCount, GLES30.GL_UNSIGNED_SHORT, 0)
     }
 
     private fun emitHudSnapshot() {
-        var mask = 0
-        var nearestDist = 999f
+        var mask = 0; var nearestDist = 999f
         for (i in WorldData.COLLECTIBLE_ORBS.indices) {
-            if (collectedOrbs[i]) {
-                mask = mask or (1 shl i)
-            } else {
+            if (collectedOrbs[i]) mask = mask or (1 shl i)
+            else {
                 val p = WorldData.COLLECTIBLE_ORBS[i]
-                val dx = p.x - playerX
-                val dz = p.z - playerZ
-                val d = sqrt(dx * dx + dz * dz)
+                val d = sqrt((p.x - playerX) * (p.x - playerX) + (p.z - playerZ) * (p.z - playerZ))
                 if (d < nearestDist) nearestDist = d
             }
         }
-        val blips = cars.map { car ->
-            CarBlip(
-                x = if (car.isXAxis) car.pos else car.laneCoord,
-                z = if (car.isXAxis) car.laneCoord else car.pos,
-                isXAxis = car.isXAxis
-            )
-        }
+        val blips = vehicles.map { v -> CarBlip(if (v.isXAxis) v.pos else v.laneCoord, if (v.isXAxis) v.laneCoord else v.pos, v.isXAxis, v.isAuto) }
         onHudUpdate(
             HudSnapshot(
-                fps = currentFps,
-                collectedCount = collectedCount,
-                totalCollectibles = WorldData.COLLECTIBLE_ORBS.size,
+                fps = currentFps, collectedCount = collectedCount, totalCollectibles = WorldData.COLLECTIBLE_ORBS.size,
                 staminaRatio = (stamina / WorldData.MAX_STAMINA).coerceIn(0f, 1f),
-                isCrouching = isCrouching,
-                isSprinting = isSprinting,
-                playerX = playerX,
-                playerZ = playerZ,
-                playerYawDeg = yawDeg,
-                atmosphereIndex = presetIndex,
-                autoCycle = input.autoCycle,
-                currentDistrict = currentDistrictName,
-                bannerDistrict = bannerDistrict,
-                bannerTriggerId = bannerTriggerId,
-                collectedMask = mask,
-                carBlips = blips,
-                nearestOrbDist = nearestDist,
-                allCollected = collectedCount >= WorldData.COLLECTIBLE_ORBS.size,
-                hasMoved = hasMoved
+                isCrouching = isCrouching, isSprinting = isSprinting, isThirdPerson = input.isThirdPerson,
+                playerX = playerX, playerZ = playerZ, playerYawDeg = yawDeg,
+                atmosphereIndex = presetIndex, autoCycle = input.autoCycle,
+                currentDistrict = currentDistrictName, bannerDistrict = bannerDistrict, bannerTriggerId = bannerTriggerId,
+                collectedMask = mask, carBlips = blips, nearestOrbDist = nearestDist,
+                allCollected = collectedCount >= WorldData.COLLECTIBLE_ORBS.size, hasMoved = hasMoved
             )
         )
     }
@@ -965,204 +1447,66 @@ class CityGlRenderer(
         val count = mesh.positions.size / 3
         val data = FloatArray(count * 6)
         for (i in 0 until count) {
-            data[i * 6] = mesh.positions[i * 3]
-            data[i * 6 + 1] = mesh.positions[i * 3 + 1]
-            data[i * 6 + 2] = mesh.positions[i * 3 + 2]
-            data[i * 6 + 3] = mesh.normals[i * 3]
-            data[i * 6 + 4] = mesh.normals[i * 3 + 1]
-            data[i * 6 + 5] = mesh.normals[i * 3 + 2]
+            data[i * 6] = mesh.positions[i * 3]; data[i * 6 + 1] = mesh.positions[i * 3 + 1]; data[i * 6 + 2] = mesh.positions[i * 3 + 2]
+            data[i * 6 + 3] = mesh.normals[i * 3]; data[i * 6 + 4] = mesh.normals[i * 3 + 1]; data[i * 6 + 5] = mesh.normals[i * 3 + 2]
         }
-        val vbo = createFloatVbo(data)
-        val ibo = createShortIbo(ShortArray(mesh.indices.size) { mesh.indices[it].toShort() })
-        return GpuSimpleMesh(vbo, ibo, mesh.indices.size)
+        return GpuSimpleMesh(createFloatVbo(data), createShortIbo(ShortArray(mesh.indices.size) { mesh.indices[it].toShort() }), mesh.indices.size)
     }
 
+    private fun allocFloatBuf(size: Int): FloatBuffer = ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
     private fun createFloatVbo(data: FloatArray): Int {
-        val ids = IntArray(1)
-        GLES20.glGenBuffers(1, ids, 0)
-        val fb: FloatBuffer = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        fb.put(data).position(0)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ids[0])
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, data.size * 4, fb, GLES20.GL_STATIC_DRAW)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0)
+        val fb = allocFloatBuf(data.size); fb.put(data).position(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, ids[0])
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, fb, GLES30.GL_STATIC_DRAW)
+        return ids[0]
+    }
+
+    private fun createDynamicFloatVbo(bytes: Int): Int {
+        val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, ids[0])
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, bytes, null, GLES30.GL_DYNAMIC_DRAW)
         return ids[0]
     }
 
     private fun createShortIbo(data: ShortArray): Int {
-        val ids = IntArray(1)
-        GLES20.glGenBuffers(1, ids, 0)
+        val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0)
         val sb: ShortBuffer = ByteBuffer.allocateDirect(data.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
         sb.put(data).position(0)
-        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, ids[0])
-        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, data.size * 2, sb, GLES20.GL_STATIC_DRAW)
-        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ids[0])
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, data.size * 2, sb, GLES30.GL_STATIC_DRAW)
         return ids[0]
     }
 
     private fun uploadTexture(bmp: Bitmap): Int {
-        val ids = IntArray(1)
-        GLES20.glGenTextures(1, ids, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        val ids = IntArray(1); GLES30.glGenTextures(1, ids, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[0])
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         return ids[0]
     }
 
     private fun createProgram(vertSrc: String, fragSrc: String): Int {
-        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertSrc)
-        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragSrc)
-        val prog = GLES20.glCreateProgram()
-        GLES20.glAttachShader(prog, vs)
-        GLES20.glAttachShader(prog, fs)
-        GLES20.glLinkProgram(prog)
-        val linkStatus = IntArray(1)
-        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
-        require(linkStatus[0] != 0) { "Shader link failed: ${GLES20.glGetProgramInfoLog(prog)}" }
+        val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertSrc)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragSrc)
+        val prog = GLES30.glCreateProgram()
+        GLES30.glAttachShader(prog, vs); GLES30.glAttachShader(prog, fs)
+        GLES30.glLinkProgram(prog)
+        val ok = IntArray(1); GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, ok, 0)
+        require(ok[0] != 0) { "Shader link failed: ${GLES30.glGetProgramInfoLog(prog)}" }
         return prog
     }
 
     private fun compileShader(type: Int, src: String): Int {
-        val s = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(s, src)
-        GLES20.glCompileShader(s)
-        val ok = IntArray(1)
-        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0)
-        require(ok[0] != 0) { "Shader compile failed: ${GLES20.glGetShaderInfoLog(s)}" }
+        val s = GLES30.glCreateShader(type)
+        GLES30.glShaderSource(s, src); GLES30.glCompileShader(s)
+        val ok = IntArray(1); GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0)
+        require(ok[0] != 0) { "Shader compile failed: ${GLES30.glGetShaderInfoLog(s)}" }
         return s
-    }
-
-    companion object {
-        private const val SCENE_VERT = """
-            attribute vec3 aPos;
-            attribute vec3 aNorm;
-            attribute vec2 aUv;
-            uniform mat4 uMvp;
-            uniform mat4 uModel;
-            varying vec3 vWorldPos;
-            varying vec3 vNormal;
-            varying vec2 vUv;
-            void main() {
-                vec4 wp = uModel * vec4(aPos, 1.0);
-                vWorldPos = wp.xyz;
-                vNormal = mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm;
-                vUv = aUv;
-                gl_Position = uMvp * vec4(aPos, 1.0);
-            }
-        """
-
-        private const val SCENE_FRAG = """
-            precision mediump float;
-            varying vec3 vWorldPos;
-            varying vec3 vNormal;
-            varying vec2 vUv;
-            uniform vec3 uCamPos;
-            uniform vec3 uSunDir;
-            uniform vec3 uSunColor;
-            uniform float uSunIntensity;
-            uniform vec3 uAmbientSky;
-            uniform vec3 uAmbientGround;
-            uniform vec3 uFogColor;
-            uniform float uFogDensity;
-            uniform vec4 uBaseColor;
-            uniform vec3 uEmissive;
-            uniform float uMetallic;
-            uniform float uRoughness;
-            uniform int uUseTex;
-            uniform sampler2D uTex;
-            uniform int uIsWater;
-            uniform float uTime;
-            void main() {
-                vec3 albedo = uBaseColor.rgb;
-                float alpha = uBaseColor.a;
-                if (uUseTex == 1) {
-                    vec4 tex = texture2D(uTex, vUv);
-                    albedo *= tex.rgb;
-                    alpha *= tex.a;
-                }
-                vec3 N = normalize(vNormal);
-                vec3 V = normalize(uCamPos - vWorldPos);
-                if (uIsWater == 1) {
-                    float w1 = sin(vWorldPos.x * 0.45 + uTime * 1.9) * 0.06;
-                    float w2 = cos(vWorldPos.z * 0.55 - uTime * 1.6) * 0.06;
-                    N = normalize(N + vec3(w1, 0.0, w2));
-                    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-                    albedo = mix(albedo, uFogColor * 1.08, fresnel * 0.45);
-                }
-                // Two-sided normal lighting so no backface goes black
-                if (dot(N, V) < 0.0) N = -N;
-                vec3 L = normalize(uSunDir);
-                float ndl = max(dot(N, L), 0.0);
-                // Hemisphere ambient
-                float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-                vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi);
-                // Blinn-Phong specular weighted by metallic & roughness
-                vec3 H = normalize(L + V);
-                float shininess = mix(96.0, 12.0, clamp(uRoughness, 0.0, 1.0));
-                float specPower = pow(max(dot(N, H), 0.0), shininess);
-                float specStrength = mix(0.14, 0.85, clamp(uMetallic, 0.0, 1.0)) * (1.0 - uRoughness * 0.65);
-                vec3 specular = uSunColor * specPower * specStrength * uSunIntensity;
-                // Subtle glass window reflection boost
-                if (uMetallic > 0.55 && uIsWater == 0) {
-                    float f = pow(1.0 - max(dot(N, V), 0.0), 2.5);
-                    specular += uAmbientSky * f * 0.35;
-                }
-                vec3 col = albedo * (ambient + uSunColor * ndl * uSunIntensity) + specular + uEmissive;
-                // Exponential-squared distance fog matching DayNightCycle.cs
-                float dist = length(uCamPos - vWorldPos);
-                float fogArg = dist * uFogDensity;
-                float fogFactor = clamp(exp(-(fogArg * fogArg)), 0.0, 1.0);
-                col = mix(uFogColor, col, fogFactor);
-                gl_FragColor = vec4(col, alpha);
-            }
-        """
-
-        private const val SKY_VERT = """
-            attribute vec3 aPos;
-            uniform mat4 uMvp;
-            varying vec3 vDir;
-            void main() {
-                vDir = normalize(aPos);
-                gl_Position = uMvp * vec4(aPos, 1.0);
-            }
-        """
-
-        private const val SKY_FRAG = """
-            precision mediump float;
-            varying vec3 vDir;
-            uniform vec3 uZenith;
-            uniform vec3 uHorizon;
-            uniform vec3 uSunDir;
-            uniform vec3 uSunColor;
-            void main() {
-                float h = clamp(vDir.y, 0.0, 1.0);
-                vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
-                float sunDot = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
-                float sunGlow = pow(sunDot, 16.0) * 0.28 + pow(sunDot, 220.0) * 1.15;
-                col += uSunColor * sunGlow;
-                gl_FragColor = vec4(col, 1.0);
-            }
-        """
-
-        private const val STAR_VERT = """
-            attribute vec3 aPos;
-            uniform mat4 uMvp;
-            void main() {
-                gl_Position = uMvp * vec4(aPos, 1.0);
-                gl_PointSize = 2.4;
-            }
-        """
-
-        private const val STAR_FRAG = """
-            precision mediump float;
-            uniform float uAlpha;
-            void main() {
-                gl_FragColor = vec4(0.92, 0.95, 1.0, uAlpha);
-            }
-        """
     }
 }

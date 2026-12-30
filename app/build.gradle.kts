@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.explorer.ctyfps"
+        applicationId = "com.velocity.simu.bdcreator"
         minSdk = 24
         targetSdk = 36
         versionCode = 1

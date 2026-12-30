@@ -16,7 +16,7 @@ class CityGlSurfaceView(
     private val renderer: CityGlRenderer
 
     init {
-        setEGLContextClientVersion(2) // Runs universally on GLES 2.0, 3.0, 3.1, 3.2 & emulators
+        setEGLContextClientVersion(3)
         setEGLConfigChooser(8, 8, 8, 8, 24, 0)
         preserveEGLContextOnPause = true
         isFocusable = true

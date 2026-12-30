@@ -1,0 +1,456 @@
+package com.example.engine
+
+/**
+ * OpenGL ES 3.0 GLSL shader library for Velocity Simulator.
+ * Includes: Cook-Torrance PBR, procedural normal/roughness/AO maps, 3x3 PCF shadow mapping,
+ * planar water reflection, screen-space reflection (SSR), GPU instancing (boids + bollards),
+ * volumetric god-ray light cones, particle sprites, procedural sky clouds, and twinkling stars.
+ */
+object ShaderLibrary {
+
+    const val DEPTH_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        uniform mat4 uLightMvp;
+        void main() {
+            gl_Position = uLightMvp * vec4(aPos, 1.0);
+        }
+    """
+
+    const val DEPTH_FRAG = """#version 300 es
+        precision mediump float;
+        void main() {
+        }
+    """
+
+    const val PBR_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec3 aNorm;
+        layout(location = 2) in vec2 aUv;
+
+        uniform mat4 uMvp;
+        uniform mat4 uModel;
+        uniform mat4 uLightVp;
+        uniform mat4 uReflVp;
+
+        out vec3 vWorldPos;
+        out vec3 vNormal;
+        out vec2 vUv;
+        out vec4 vShadowCoord;
+        out vec4 vReflCoord;
+        out vec4 vClipPos;
+
+        void main() {
+            vec4 wp = uModel * vec4(aPos, 1.0);
+            vWorldPos = wp.xyz;
+            vNormal = normalize(mat3(uModel) * aNorm);
+            vUv = aUv;
+            vShadowCoord = uLightVp * wp;
+            vReflCoord = uReflVp * wp;
+            vec4 cp = uMvp * vec4(aPos, 1.0);
+            vClipPos = cp;
+            gl_Position = cp;
+        }
+    """
+
+    const val PBR_FRAG = """#version 300 es
+        precision highp float;
+
+        in vec3 vWorldPos;
+        in vec3 vNormal;
+        in vec2 vUv;
+        in vec4 vShadowCoord;
+        in vec4 vReflCoord;
+        in vec4 vClipPos;
+
+        uniform vec3 uCamPos;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uSunIntensity;
+        uniform vec3 uAmbientSky;
+        uniform vec3 uAmbientGround;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+
+        uniform vec4 uBaseColor;
+        uniform vec3 uEmissive;
+        uniform float uMetallic;
+        uniform float uRoughness;
+        uniform int uUseTex;
+        uniform sampler2D uTex;
+
+        uniform int uHasShadow;
+        uniform sampler2D uShadowMap;
+        uniform int uHasPlanarRefl;
+        uniform sampler2D uPlanarReflMap;
+        uniform int uHasSsr;
+        uniform sampler2D uSsrColorMap;
+
+        uniform int uIsWater;
+        uniform int uIsSunset;
+        uniform float uTime;
+        uniform float uClipY;
+        uniform int uUseClip;
+
+        out vec4 fragColor;
+
+        const float PI = 3.14159265359;
+
+        // Lightweight procedural hash/noise for PBR micro-normal, roughness & AO maps
+        float hash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        float distributionGGX(vec3 N, vec3 H, float roughness) {
+            float a = roughness * roughness;
+            float a2 = a * a;
+            float NdotH = max(dot(N, H), 0.0);
+            float NdotH2 = NdotH * NdotH;
+            float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+            return a2 / max(PI * denom * denom, 0.0001);
+        }
+
+        float geometrySchlickGGX(float NdotV, float roughness) {
+            float r = (roughness + 1.0);
+            float k = (r * r) / 8.0;
+            return NdotV / max(NdotV * (1.0 - k) + k, 0.0001);
+        }
+
+        vec3 fresnelSchlick(float cosTheta, vec3 F0) {
+            return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+        }
+
+        float computeShadow(vec4 sc, float ndl) {
+            if (uHasShadow == 0) return 1.0;
+            vec3 proj = sc.xyz / max(sc.w, 0.0001);
+            proj = proj * 0.5 + 0.5;
+            if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
+            float bias = max(0.0032 * (1.0 - ndl), 0.0012);
+            float shadow = 0.0;
+            vec2 texel = vec2(1.0 / 1024.0);
+            for (int x = -1; x <= 1; x++) {
+                for (int y = -1; y <= 1; y++) {
+                    float pcfDepth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel).r;
+                    shadow += (proj.z - bias > pcfDepth) ? 0.35 : 1.0;
+                }
+            }
+            return shadow / 9.0;
+        }
+
+        void main() {
+            if (uUseClip == 1 && vWorldPos.y < uClipY) discard;
+
+            vec3 albedo = uBaseColor.rgb;
+            float alpha = uBaseColor.a;
+            if (uUseTex == 1) {
+                vec4 tex = texture(uTex, vUv);
+                albedo *= tex.rgb;
+                alpha *= tex.a;
+            }
+
+            vec3 N = normalize(vNormal);
+            vec3 V = normalize(uCamPos - vWorldPos);
+            if (dot(N, V) < 0.0) N = -N;
+
+            // Procedural PBR micro-surface detail (normal bump + roughness variation + subtle ground AO)
+            float rough = clamp(uRoughness, 0.06, 0.98);
+            float metal = clamp(uMetallic, 0.0, 1.0);
+            vec2 detailCoord = (abs(N.y) > 0.65) ? vWorldPos.xz * 0.65 : (vWorldPos.xy + vWorldPos.zy) * 0.55;
+            float n0 = valueNoise(detailCoord * 2.2);
+            float n1 = valueNoise(detailCoord * 2.2 + vec2(0.18, 0.0));
+            float n2 = valueNoise(detailCoord * 2.2 + vec2(0.0, 0.18));
+
+            if (uIsWater == 1) {
+                float w1 = sin(vWorldPos.x * 0.52 + uTime * 2.2) * 0.08 + sin(vWorldPos.z * 0.78 - uTime * 1.9) * 0.05;
+                float w2 = cos(vWorldPos.z * 0.62 - uTime * 1.8) * 0.08 + cos(vWorldPos.x * 0.88 + uTime * 2.4) * 0.04;
+                N = normalize(vec3(w1, 1.0, w2));
+                rough = 0.09;
+                metal = 0.35;
+            } else if (metal < 0.5) {
+                float bumpStr = mix(0.18, 0.04, 1.0 - rough);
+                N = normalize(N + vec3((n1 - n0) * bumpStr, 0.0, (n2 - n0) * bumpStr));
+                rough = clamp(rough + (n0 - 0.5) * 0.16, 0.08, 0.98);
+            }
+
+            // Soft ground-contact Ambient Occlusion
+            float ao = clamp(mix(0.72, 1.0, smoothstep(0.0, 2.8, vWorldPos.y)) * (0.88 + 0.12 * n0), 0.55, 1.0);
+            if (uIsWater == 1) ao = 1.0;
+
+            vec3 L = normalize(uSunDir);
+            vec3 H = normalize(V + L);
+            float NdotL = max(dot(N, L), 0.0);
+            float NdotV = max(dot(N, V), 0.001);
+
+            // Cook-Torrance BRDF
+            vec3 F0 = mix(vec3(0.04), albedo, metal);
+            float D = distributionGGX(N, H, rough);
+            float G = geometrySchlickGGX(NdotV, rough) * geometrySchlickGGX(NdotL, rough);
+            vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+            vec3 specBrdf = (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
+            vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+
+            float shadow = computeShadow(vShadowCoord, NdotL);
+            vec3 radiance = uSunColor * uSunIntensity;
+            vec3 direct = (kD * albedo / PI + specBrdf) * radiance * NdotL * shadow;
+
+            // Hemisphere IBL ambient
+            float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+            vec3 ambient = mix(uAmbientGround, uAmbientSky, hemi) * albedo * ao * (1.0 - metal * 0.45);
+
+            // Planar Water Reflection (River & Fountain mirror pass!)
+            vec3 reflColor = vec3(0.0);
+            float reflWeight = 0.0;
+            if (uIsWater == 1 && uHasPlanarRefl == 1) {
+                vec2 ruv = (vReflCoord.xy / max(vReflCoord.w, 0.0001)) * 0.5 + 0.5;
+                ruv.x += sin(vWorldPos.z * 0.7 + uTime * 2.1) * 0.014;
+                ruv.y += cos(vWorldPos.x * 0.6 - uTime * 1.9) * 0.014;
+                ruv = clamp(ruv, 0.01, 0.99);
+                reflColor = texture(uPlanarReflMap, ruv).rgb;
+                float fWater = fresnelSchlick(NdotV, vec3(0.08)).r;
+                reflWeight = clamp(fWater * 0.92 + 0.28, 0.28, 0.92);
+            } else if (uHasSsr == 1 && (metal > 0.45 || rough < 0.30)) {
+                // Screen-Space Reflection (SSR) for glass towers, glossy cars & sunset sheen
+                vec2 suv = (vClipPos.xy / max(vClipPos.w, 0.0001)) * 0.5 + 0.5;
+                vec3 R = reflect(-V, N);
+                vec2 stepUv = vec2(R.x * 0.05, abs(R.y) * 0.06 + 0.015);
+                vec2 sampleUv = clamp(suv + stepUv * (1.0 - rough), 0.01, 0.99);
+                vec3 ssrTex = texture(uSsrColorMap, sampleUv).rgb;
+                vec3 fGlass = fresnelSchlick(NdotV, F0);
+                reflColor = mix(uAmbientSky * 1.15, ssrTex, 0.65);
+                reflWeight = clamp(max(fGlass.r, fGlass.g) * (1.0 - rough) * 0.72, 0.0, 0.58);
+            } else if (metal > 0.3) {
+                vec3 fEnv = fresnelSchlick(NdotV, F0);
+                reflColor = mix(uAmbientSky, uFogColor, 0.35);
+                reflWeight = fEnv.r * 0.42;
+            }
+
+            // Extra warm sunset rim reflection on glossy roofs/roads
+            float sunsetWet = (uIsSunset == 1 && abs(N.y) > 0.75) ? (0.14 * pow(1.0 - NdotV, 2.0)) : 0.0;
+            vec3 color = ambient + direct + uEmissive;
+            color = mix(color, reflColor, reflWeight) + uSunColor * sunsetWet * (0.4 + 0.6 * n0);
+
+            // Distance exponential-squared fog
+            float dist = length(uCamPos - vWorldPos);
+            float fArg = dist * uFogDensity;
+            float fogFactor = clamp(exp(-(fArg * fArg)), 0.0, 1.0);
+            color = mix(uFogColor, color, fogFactor);
+
+            // Subtle ACES-inspired filmic highlight tone map
+            color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
+            fragColor = vec4(clamp(color, 0.0, 1.0), alpha);
+        }
+    """
+
+    // ── HARDWARE INSTANCING (Boids flocking birds + roadside bollards!) ──
+    const val INSTANCED_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec3 aNorm;
+        // Per-instance attributes (divisor = 1)
+        layout(location = 2) in vec4 aInstPosScale; // xyz = pos, w = scale
+        layout(location = 3) in vec2 aInstYawPhase; // x = yawRad, y = flapPhase
+        layout(location = 4) in vec3 aInstColor;
+
+        uniform mat4 uVp;
+        uniform float uFlapAmp;
+        uniform float uTime;
+
+        out vec3 vNormal;
+        out vec3 vWorldPos;
+        out vec3 vColor;
+
+        void main() {
+            vec3 p = aPos;
+            // Real-time GPU vertex shader wing flapping for Boids birds
+            if (uFlapAmp > 0.001 && abs(p.x) > 0.09) {
+                p.y += sin(aInstYawPhase.y) * uFlapAmp * abs(p.x);
+            }
+            p *= aInstPosScale.w;
+
+            float cy = cos(aInstYawPhase.x);
+            float sy = sin(aInstYawPhase.x);
+            vec3 rotP = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
+            vec3 rotN = normalize(vec3(aNorm.x * cy + aNorm.z * sy, aNorm.y, -aNorm.x * sy + aNorm.z * cy));
+
+            vec3 wp = rotP + aInstPosScale.xyz;
+            vWorldPos = wp;
+            vNormal = rotN;
+            vColor = aInstColor;
+            gl_Position = uVp * vec4(wp, 1.0);
+        }
+    """
+
+    const val INSTANCED_FRAG = """#version 300 es
+        precision mediump float;
+        in vec3 vNormal;
+        in vec3 vWorldPos;
+        in vec3 vColor;
+        uniform vec3 uCamPos;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uAmbientSky;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform vec3 uEmissiveAdd;
+        out vec4 fragColor;
+
+        void main() {
+            vec3 N = normalize(vNormal);
+            float ndl = max(dot(N, normalize(uSunDir)), 0.0);
+            vec3 col = vColor * (uAmbientSky * 0.72 + uSunColor * ndl * 0.95) + uEmissiveAdd;
+            float dist = length(uCamPos - vWorldPos);
+            float fArg = dist * uFogDensity;
+            float fog = clamp(exp(-(fArg * fArg)), 0.0, 1.0);
+            fragColor = vec4(mix(uFogColor, col, fog), 1.0);
+        }
+    """
+
+    // ── VOLUMETRIC LIGHT SHAFTS & LAMP CONES (Additive!) ─────────────────
+    const val VOLUMETRIC_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec3 aNorm; // norm.y encodes apex=1 vs base=0 falloff
+        uniform mat4 uMvp;
+        uniform mat4 uModel;
+        out float vFalloff;
+        out vec3 vNormal;
+        out vec3 vWorldPos;
+        void main() {
+            vec4 wp = uModel * vec4(aPos, 1.0);
+            vWorldPos = wp.xyz;
+            vNormal = normalize(mat3(uModel) * aNorm);
+            vFalloff = aNorm.y;
+            gl_Position = uMvp * vec4(aPos, 1.0);
+        }
+    """
+
+    const val VOLUMETRIC_FRAG = """#version 300 es
+        precision mediump float;
+        in float vFalloff;
+        in vec3 vNormal;
+        in vec3 vWorldPos;
+        uniform vec3 uCamPos;
+        uniform vec3 uRayColor;
+        uniform float uRayAlpha;
+        out vec4 fragColor;
+        void main() {
+            vec3 V = normalize(uCamPos - vWorldPos);
+            float edge = pow(abs(dot(normalize(vNormal), V)), 0.75);
+            float a = vFalloff * vFalloff * edge * uRayAlpha;
+            fragColor = vec4(uRayColor * a, a);
+        }
+    """
+
+    // ── PARTICLE SYSTEM (Soft glowing radial billboards) ─────────────────
+    const val PARTICLE_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        layout(location = 1) in vec4 aColor;
+        layout(location = 2) in float aSize;
+        uniform mat4 uVp;
+        uniform vec3 uCamPos;
+        out vec4 vColor;
+        void main() {
+            float d = max(length(uCamPos - aPos), 1.0);
+            gl_PointSize = clamp(aSize * (26.0 / d), 2.0, 48.0);
+            vColor = aColor;
+            gl_Position = uVp * vec4(aPos, 1.0);
+        }
+    """
+
+    const val PARTICLE_FRAG = """#version 300 es
+        precision mediump float;
+        in vec4 vColor;
+        out vec4 fragColor;
+        void main() {
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float r = length(c) * 2.0;
+            if (r > 1.0) discard;
+            float glow = pow(1.0 - r, 2.0);
+            fragColor = vec4(vColor.rgb, vColor.a * glow);
+        }
+    """
+
+    // ── SKY DOME + VOLUMETRIC SUN HALO + DRIFTING CLOUDS ─────────────────
+    const val SKY_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        uniform mat4 uMvp;
+        out vec3 vDir;
+        void main() {
+            vDir = normalize(aPos);
+            gl_Position = uMvp * vec4(aPos, 1.0);
+        }
+    """
+
+    const val SKY_FRAG = """#version 300 es
+        precision mediump float;
+        in vec3 vDir;
+        uniform vec3 uZenith;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uTime;
+        uniform int uIsSunset;
+        out vec4 fragColor;
+
+        float h21(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
+                       mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+
+        void main() {
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 col = mix(uHorizon, uZenith, pow(h, 0.52));
+
+            // Soft volumetric drifting cloud strata
+            if (d.y > 0.03) {
+                vec2 cuv = d.xz / (d.y + 0.18) * 1.45 + vec2(uTime * 0.012, uTime * 0.005);
+                float c = vnoise(cuv) * 0.6 + vnoise(cuv * 2.3) * 0.4;
+                float cloudMask = smoothstep(0.52, 0.80, c) * smoothstep(0.03, 0.25, d.y);
+                vec3 cloudLit = (uIsSunset == 1) ? mix(vec3(0.98, 0.46, 0.26), vec3(1.0, 0.82, 0.50), cloudMask) : mix(uHorizon, vec3(1.0), 0.7);
+                col = mix(col, cloudLit, cloudMask * 0.48);
+            }
+
+            // Dramatic sun disc + volumetric atmospheric scattering aura
+            float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+            float haze = pow(sunDot, 5.0) * (uIsSunset == 1 ? 0.45 : 0.18);
+            float glow = pow(sunDot, 22.0) * 0.45 + pow(sunDot, 260.0) * 1.5;
+            col += uSunColor * (haze + glow);
+            fragColor = vec4(col, 1.0);
+        }
+    """
+
+    const val STAR_VERT = """#version 300 es
+        layout(location = 0) in vec3 aPos;
+        uniform mat4 uMvp;
+        void main() {
+            gl_Position = uMvp * vec4(aPos, 1.0);
+            gl_PointSize = 2.6;
+        }
+    """
+
+    const val STAR_FRAG = """#version 300 es
+        precision mediump float;
+        uniform float uAlpha;
+        out vec4 fragColor;
+        void main() {
+            fragColor = vec4(0.94, 0.96, 1.0, uAlpha);
+        }
+    """
+}

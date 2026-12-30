@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Explorer"
+rootProject.name = "Velocity Simulator"
 include(":app")

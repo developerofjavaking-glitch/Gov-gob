@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/explorer_logo_fg"
+        android:drawable="@drawable/velocity_logo_fg"
         android:gravity="center" />
 </layer-list>

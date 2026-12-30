@@ -123,11 +123,11 @@ fun MinimapOverlay(
                     )
                 }
 
-                // Moving AI traffic car blips
+                // Moving AI traffic blips (yellow-green for Auto-rickshaws, racing orange for Sports Cars)
                 for (car in carBlips) {
                     drawCircle(
-                        color = MapCar,
-                        radius = 2.0.dp.toPx(),
+                        color = if (car.isAuto) Color(0xFFFACC15) else MapCar,
+                        radius = if (car.isAuto) 2.2.dp.toPx() else 2.5.dp.toPx(),
                         center = Offset(car.x * pxPerMeter, car.z * pxPerMeter)
                     )
                 }

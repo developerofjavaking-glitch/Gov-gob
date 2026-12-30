@@ -31,10 +31,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material3.Button
@@ -108,21 +110,22 @@ fun LoadingScreen() {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Image(
-                painter = painterResource(R.drawable.explorer_logo_fg),
+                painter = painterResource(R.drawable.velocity_logo_fg),
                 contentDescription = stringResource(R.string.cd_logo),
                 modifier = Modifier
-                    .size(116.dp)
+                    .size(124.dp)
                     .clip(CircleShape)
-                    .border(2.dp, ExplorerGold.copy(alpha = 0.65f), CircleShape)
+                    .background(Color.White)
+                    .border(2.5.dp, ExplorerGold, CircleShape)
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "EXPLORER",
+                text = stringResource(R.string.brand_upper),
                 color = ExplorerGoldBright,
                 fontFamily = SpaceGroteskFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 26.sp,
-                letterSpacing = 4.sp
+                fontSize = 24.sp,
+                letterSpacing = 3.sp
             )
             Spacer(modifier = Modifier.height(18.dp))
             CircularProgressIndicator(
@@ -188,6 +191,7 @@ fun GameHudOverlay(
     onJump: () -> Unit,
     onSprintChange: (Boolean) -> Unit,
     onToggleCrouch: () -> Unit,
+    onToggleCamera: () -> Unit,
     onCycleAtmosphere: () -> Unit,
     onTogglePause: () -> Unit
 ) {
@@ -341,12 +345,42 @@ fun GameHudOverlay(
                 }
             }
 
-            // Top-Right: Atmosphere Cycle & Pause Buttons (48.dp+ touch targets)
+            // Top-Right: Camera Mode (1P/3P), Atmosphere Cycle & Pause Buttons (48.dp+ touch targets)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.align(Alignment.TopEnd)
             ) {
+                Surface(
+                    onClick = onToggleCamera,
+                    shape = RoundedCornerShape(12.dp),
+                    color = ExplorerNavyGlass,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .border(1.dp, if (hud.isThirdPerson) ExplorerGold.copy(alpha = 0.7f) else ExplorerNavyStroke, RoundedCornerShape(12.dp))
+                        .testTag("toggle_camera_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (hud.isThirdPerson) Icons.Default.Person else Icons.Default.Visibility,
+                            contentDescription = stringResource(R.string.cd_toggle_camera),
+                            tint = if (hud.isThirdPerson) ExplorerGoldBright else ExplorerCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (hud.isThirdPerson) stringResource(R.string.cam_3p) else stringResource(R.string.cam_1p),
+                            color = HudTextPrimary,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
                 val (atmIcon, atmTint, atmText) = when (hud.atmosphereIndex) {
                     1 -> Triple(Icons.Default.WbTwilight, SunsetAccent, stringResource(R.string.atmosphere_sunset))
                     2 -> Triple(Icons.Default.NightsStay, NightAccent, stringResource(R.string.atmosphere_night))
@@ -558,11 +592,12 @@ fun PauseMenuOverlay(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Image(
-                            painter = painterResource(R.drawable.explorer_logo_fg),
+                            painter = painterResource(R.drawable.velocity_logo_fg),
                             contentDescription = stringResource(R.string.cd_logo),
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
+                                .background(Color.White)
                                 .border(1.5.dp, ExplorerGold, CircleShape)
                         )
                         Column {
@@ -782,12 +817,13 @@ fun VictoryOverlay(
                     modifier = Modifier.padding(24.dp)
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.explorer_logo_fg),
+                        painter = painterResource(R.drawable.velocity_logo_fg),
                         contentDescription = stringResource(R.string.cd_logo),
                         modifier = Modifier
-                            .size(78.dp)
+                            .size(84.dp)
                             .clip(CircleShape)
-                            .border(2.dp, ExplorerGoldBright, CircleShape)
+                            .background(Color.White)
+                            .border(2.5.dp, ExplorerGoldBright, CircleShape)
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
