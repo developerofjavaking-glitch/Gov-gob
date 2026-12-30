@@ -1,0 +1,8 @@
+2026-12-30T13:21:44.5230000Z Evaluating build-apk.if
+2026-12-30T13:21:44.5230000Z Evaluating: success()
+2026-12-30T13:21:44.5230000Z Result: true
+2026-12-30T13:21:44.6740000Z Requested labels: ubuntu-latest
+2026-12-30T13:21:44.6740000Z Job defined at: developerofjavaking-glitch/Gov-gob/.github/workflows/build-android.yml@refs/heads/main
+2026-12-30T13:21:44.6740000Z Waiting for a runner to pick up this job...
+2026-12-30T13:21:44.8040000Z Job is about to start running on the hosted runner: GitHub Actions 1000000211
+2026-12-30T13:21:44.8040000Z Job is waiting for a hosted runner to come online.
