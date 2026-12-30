@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Velocity Simulator Hero Banner">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141840"/>
+      <stop offset="48%" stop-color="#4A2559"/>
+      <stop offset="80%" stop-color="#E86538"/>
+      <stop offset="100%" stop-color="#FFB152"/>
+    </linearGradient>
+    <radialGradient id="sunHalo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFF2B2" stop-opacity="0.95"/>
+      <stop offset="30%" stop-color="#FF9A44" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FF6B35" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ocean" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#12305A"/>
+      <stop offset="50%" stop-color="#0E5A78"/>
+      <stop offset="100%" stop-color="#098A9C"/>
+    </linearGradient>
+    <linearGradient id="rayGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFD27D" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#FFD27D" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#FFE09E"/>
+      <stop offset="100%" stop-color="#60EFFF"/>
+    </linearGradient>
+    <linearGradient id="sunShimmer" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE394" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#FF9E44" stop-opacity="0.1"/>
+    </linearGradient>
+    <clipPath id="clipAll">
+      <rect width="1200" height="320" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#clipAll)">
+    <!-- Sky -->
+    <rect width="1200" height="232" fill="url(#sky)"/>
+
+    <!-- Subtle Stars -->
+    <g fill="#FFF5DF" opacity="0.7">
+      <circle cx="95" cy="36" r="1.5"><animate attributeName="opacity" values="0.3;1;0.3" dur="3.4s" repeatCount="indefinite"/></circle>
+      <circle cx="240" cy="54" r="1.2"><animate attributeName="opacity" values="0.8;0.2;0.8" dur="4.1s" repeatCount="indefinite"/></circle>
+      <circle cx="420" cy="28" r="1.6"><animate attributeName="opacity" values="0.4;1;0.4" dur="2.9s" repeatCount="indefinite"/></circle>
+      <circle cx="775" cy="34" r="1.4"><animate attributeName="opacity" values="0.9;0.25;0.9" dur="3.8s" repeatCount="indefinite"/></circle>
+      <circle cx="960" cy="52" r="1.3"><animate attributeName="opacity" values="0.35;0.95;0.35" dur="3.1s" repeatCount="indefinite"/></circle>
+      <circle cx="1105" cy="26" r="1.7"><animate attributeName="opacity" values="0.75;0.2;0.75" dur="4.5s" repeatCount="indefinite"/></circle>
+    </g>
+
+    <!-- Sun + Halo -->
+    <circle cx="880" cy="182" r="145" fill="url(#sunHalo)">
+      <animate attributeName="r" values="138;154;138" dur="6s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="880" cy="182" r="46" fill="#FFF3C4"/>
+
+    <!-- Volumetric God-Ray Shafts -->
+    <g opacity="0.65">
+      <polygon points="855,155 905,155 620,255 510,255" fill="url(#rayGrad)"/>
+      <polygon points="865,155 915,155 860,255 745,255" fill="url(#rayGrad)"/>
+      <polygon points="875,155 925,155 1130,255 1010,255" fill="url(#rayGrad)"/>
+    </g>
+
+    <!-- Drifting Sunset Clouds -->
+    <g fill="#FFB27B" opacity="0.28">
+      <rect x="80" y="68" width="160" height="22" rx="11">
+        <animate attributeName="x" values="60;130;60" dur="18s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="520" y="48" width="210" height="24" rx="12">
+        <animate attributeName="x" values="520;470;520" dur="22s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="940" y="76" width="175" height="20" rx="10">
+        <animate attributeName="x" values="920;980;920" dur="16s" repeatCount="indefinite"/>
+      </rect>
+    </g>
+
+    <!-- City Skyline Silhouette (Far Layer) -->
+    <path d="M0,232 L0,192 L48,192 L48,158 L92,158 L92,184 L126,184 L126,122 L176,122 L176,170 L205,170 L205,102 L262,102 L262,162 L298,162 L298,136 L342,136 L342,180 L388,180 L388,118 L438,118 L438,176 L488,176 L488,148 L545,148 L545,190 L615,190 L615,134 L672,134 L672,174 L735,174 L735,152 L790,152 L790,196 L965,196 L965,160 L1020,160 L1020,130 L1068,130 L1068,176 L1120,176 L1120,148 L1166,148 L1166,186 L1200,186 L1200,232 Z" fill="#1F1938"/>
+
+    <!-- Skyline Emissive Lights -->
+    <g fill="#FFD175" opacity="0.82">
+      <rect x="136" y="136" width="6" height="8"/><rect x="148" y="136" width="6" height="8"/><rect x="160" y="136" width="6" height="8"/>
+      <rect x="136" y="152" width="6" height="8"/><rect x="160" y="152" width="6" height="8"/>
+      <rect x="218" y="116" width="7" height="9"/><rect x="232" y="116" width="7" height="9"/><rect x="246" y="116" width="7" height="9"/>
+      <rect x="218" y="132" width="7" height="9"/><rect x="232" y="132" width="7" height="9"/><rect x="246" y="132" width="7" height="9"/>
+      <rect x="218" y="148" width="7" height="9"/><rect x="246" y="148" width="7" height="9"/>
+      <rect x="398" y="132" width="6" height="8"/><rect x="412" y="132" width="6" height="8"/><rect x="424" y="132" width="6" height="8"/>
+      <rect x="628" y="148" width="6" height="8"/><rect x="642" y="148" width="6" height="8"/><rect x="656" y="148" width="6" height="8"/>
+      <rect x="1032" y="144" width="6" height="8"/><rect x="1046" y="144" width="6" height="8"/>
+    </g>
+
+    <!-- Soaring Birds -->
+    <g fill="none" stroke="#FFF1DC" stroke-width="2" stroke-linecap="round">
+      <path d="M740,86 Q748,78 756,86 Q764,78 772,86">
+        <animateTransform attributeName="transform" type="translate" values="0,0;45,-10;90,2" dur="9s" repeatCount="indefinite"/>
+      </path>
+      <path d="M778,104 Q784,97 790,104 Q796,97 802,104" stroke-width="1.6">
+        <animateTransform attributeName="transform" type="translate" values="0,0;52,-6;104,4" dur="11s" repeatCount="indefinite"/>
+      </path>
+      <path d="M690,114 Q696,108 702,114 Q708,108 714,114" stroke-width="1.5">
+        <animateTransform attributeName="transform" type="translate" values="0,0;38,-8;76,0" dur="8s" repeatCount="indefinite"/>
+      </path>
+    </g>
+
+    <!-- Ocean & Sun Reflection Path -->
+    <rect x="0" y="232" width="1200" height="88" fill="url(#ocean)"/>
+    <polygon points="846,232 914,232 985,320 775,320" fill="url(#sunShimmer)"/>
+
+    <!-- Animated Wave Lines -->
+    <path d="M0,252 Q150,244 300,252 T600,252 T900,252 T1200,252 L1200,320 L0,320 Z" fill="#0B4766" opacity="0.45">
+      <animate attributeName="d"
+        values="M0,252 Q150,244 300,252 T600,252 T900,252 T1200,252 L1200,320 L0,320 Z;
+                M0,252 Q150,260 300,252 T600,252 T900,252 T1200,252 L1200,320 L0,320 Z;
+                M0,252 Q150,244 300,252 T600,252 T900,252 T1200,252 L1200,320 L0,320 Z"
+        dur="5.5s" repeatCount="indefinite"/>
+    </path>
+    <path d="M0,280 Q150,273 300,280 T600,280 T900,280 T1200,280 L1200,320 L0,320 Z" fill="#EAF7FF" opacity="0.16">
+      <animate attributeName="d"
+        values="M0,280 Q150,273 300,280 T600,280 T900,280 T1200,280 L1200,320 L0,320 Z;
+                M0,280 Q150,287 300,280 T600,280 T900,280 T1200,280 L1200,320 L0,320 Z;
+                M0,280 Q150,273 300,280 T600,280 T900,280 T1200,280 L1200,320 L0,320 Z"
+        dur="4.2s" repeatCount="indefinite"/>
+    </path>
+
+    <!-- Title Overlay with Left Backdrop Readability Vignette -->
+    <rect x="0" y="0" width="760" height="320" fill="url(#sky)" opacity="0.22"/>
+    <g transform="translate(56, 86)">
+      <rect x="0" y="0" width="184" height="26" rx="13" fill="#0B1628" fill-opacity="0.72" stroke="#53E1F5" stroke-opacity="0.55"/>
+      <text x="92" y="17" text-anchor="middle" fill="#63E9FA" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.6">ANDROID 3D OPEN WORLD</text>
+
+      <text x="0" y="88" fill="url(#titleGrad)" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="56" font-weight="900" letter-spacing="1.5">VELOCITY SIMULATOR</text>
+      <text x="2" y="120" fill="#F2F6FC" fill-opacity="0.92" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="17" font-weight="500">Coastal Island City • Golden Sandy Beaches • Surrounding Ocean • OpenGL ES 3.0 PBR</text>
+
+      <g transform="translate(2, 140)" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12.5" font-weight="600">
+        <rect x="0" y="0" width="234" height="28" rx="7" fill="#0B1628" fill-opacity="0.72"/>
+        <text x="12" y="18" fill="#FFD166">com.velocity.simu.bdcreator</text>
+
+        <rect x="246" y="0" width="118" height="28" rx="7" fill="#0B1628" fill-opacity="0.72"/>
+        <text x="259" y="18" fill="#5EEAD4">Kotlin + M3</text>
+
+        <rect x="376" y="0" width="112" height="28" rx="7" fill="#0B1628" fill-opacity="0.72"/>
+        <text x="390" y="18" fill="#FB923C">GLES 3.0</text>
+      </g>
+    </g>
+
+    <!-- Subtle Rim Border -->
+    <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+  </g>
+</svg>

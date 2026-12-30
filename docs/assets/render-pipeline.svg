@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 250" width="960" height="250" role="img" aria-label="Velocity Simulator OpenGL ES 3.0 Render Pipeline">
+  <defs>
+    <linearGradient id="bgPipe" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1221"/>
+      <stop offset="100%" stop-color="#132238"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 Z" fill="#53E1F5"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="250" rx="16" fill="url(#bgPipe)" stroke="#334155"/>
+  <text x="34" y="38" fill="#63E9FA" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="13" font-weight="800" letter-spacing="1.5">MULTI-PASS OPENGL ES 3.0 RENDER PIPELINE</text>
+  <text x="926" y="38" text-anchor="end" fill="#94A3B8" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11.5">GLSL 300 es • Real-Time Frame Loop</text>
+
+  <!-- Pass 1 -->
+  <g transform="translate(32, 66)">
+    <rect width="198" height="148" rx="12" fill="#17253B" stroke="#FB923C" stroke-width="1.5"/>
+    <rect width="198" height="28" rx="12" fill="#FB923C" fill-opacity="0.18"/>
+    <text x="14" y="19" fill="#FDBA74" font-family="ui-monospace,monospace" font-size="11" font-weight="700">PASS 1 • SHADOW MAP</text>
+    <g transform="translate(14, 48)" font-family="system-ui,sans-serif" font-size="11.5" fill="#E2E8F0">
+      <text y="0" font-weight="700">1024×1024 Depth FBO</text>
+      <text y="22" fill="#94A3B8">• Sun-aligned ortho matrix</text>
+      <text y="42" fill="#94A3B8">• 3×3 PCF soft filtering</text>
+      <text y="62" fill="#94A3B8">• City, piers, trees &amp; player</text>
+      <text y="82" fill="#94A3B8">• Slope-scaled shadow bias</text>
+    </g>
+  </g>
+
+  <line x1="230" y1="140" x2="262" y2="140" stroke="#53E1F5" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Pass 2 -->
+  <g transform="translate(264, 66)">
+    <rect width="198" height="148" rx="12" fill="#17253B" stroke="#38BDF8" stroke-width="1.5"/>
+    <rect width="198" height="28" rx="12" fill="#38BDF8" fill-opacity="0.18"/>
+    <text x="14" y="19" fill="#7DD3FC" font-family="ui-monospace,monospace" font-size="11" font-weight="700">PASS 2 • PLANAR REFL</text>
+    <g transform="translate(14, 48)" font-family="system-ui,sans-serif" font-size="11.5" fill="#E2E8F0">
+      <text y="0" font-weight="700">512×288 Mirrored FBO</text>
+      <text y="22" fill="#94A3B8">• Inverted Y = -1.20m plane</text>
+      <text y="42" fill="#94A3B8">• Underwater clip discard</text>
+      <text y="62" fill="#94A3B8">• River &amp; fountain mirrors</text>
+      <text y="82" fill="#94A3B8">• Ocean sky/city reflection</text>
+    </g>
+  </g>
+
+  <line x1="462" y1="140" x2="494" y2="140" stroke="#53E1F5" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Pass 3 -->
+  <g transform="translate(496, 66)">
+    <rect width="198" height="148" rx="12" fill="#17253B" stroke="#A78BFA" stroke-width="1.5"/>
+    <rect width="198" height="28" rx="12" fill="#A78BFA" fill-opacity="0.18"/>
+    <text x="14" y="19" fill="#DDD6FE" font-family="ui-monospace,monospace" font-size="11" font-weight="700">PASS 3 • SSR PRE-PASS</text>
+    <g transform="translate(14, 48)" font-family="system-ui,sans-serif" font-size="11.5" fill="#E2E8F0">
+      <text y="0" font-weight="700">512×288 Opaque Scene</text>
+      <text y="22" fill="#94A3B8">• Captures live lit geometry</text>
+      <text y="42" fill="#94A3B8">• Samples Fresnel gloss</text>
+      <text y="62" fill="#94A3B8">• Glass skyscraper mirrors</text>
+      <text y="82" fill="#94A3B8">• Sports car clearcoat</text>
+    </g>
+  </g>
+
+  <line x1="694" y1="140" x2="726" y2="140" stroke="#53E1F5" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Pass 4 -->
+  <g transform="translate(728, 66)">
+    <rect width="200" height="148" rx="12" fill="#17253B" stroke="#34D399" stroke-width="1.5"/>
+    <rect width="200" height="28" rx="12" fill="#34D399" fill-opacity="0.18"/>
+    <text x="14" y="19" fill="#6EE7B7" font-family="ui-monospace,monospace" font-size="11" font-weight="700">PASS 4 • FINAL COMPOSITE</text>
+    <g transform="translate(14, 48)" font-family="system-ui,sans-serif" font-size="11.5" fill="#E2E8F0">
+      <text y="0" font-weight="700">Cook-Torrance PBR + FX</text>
+      <text y="22" fill="#94A3B8">• Wet sand &amp; swaying palms</text>
+      <text y="42" fill="#94A3B8">• SDF ocean + surf foam</text>
+      <text y="62" fill="#94A3B8">• GPU instanced boids</text>
+      <text y="82" fill="#94A3B8">• Volumetric rays &amp; ACES</text>
+    </g>
+  </g>
+</svg>

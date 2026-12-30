@@ -5,40 +5,82 @@ on:
     branches:
       - main
       - master
+    tags:
+      - "v*.*.*"
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
   pull_request:
     branches:
       - main
       - master
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       build_type:
-        description: APK build variant
+        description: "APK build variant"
         required: false
         default: debug
         type: choice
         options:
           - debug
           - release
+          - both
+      create_release:
+        description: "Publish GitHub Release with APK attached"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
+env:
+  JAVA_VERSION: "21"
+  COMPILE_SDK: "36"
+  BUILD_TOOLS: "36.0.0"
+
 jobs:
   build-apk:
-    name: Build Velocity Simulator APK
+    name: Build & Verify APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      app_id: ${{ steps.meta.outputs.app_id }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Read app version metadata
+        id: meta
+        run: |
+          APP_ID=$(grep -m1 'applicationId' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || echo "com.velocity.simu.bdcreator")
+          VER_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || echo "1.0.0")
+          VER_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]*([0-9]+).*/\1/' || echo "1")
+          echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "Detected: $APP_ID v$VER_NAME ($VER_CODE)"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Set up Android SDK 36 & Build Tools
+      - name: Set up Android SDK ${{ env.COMPILE_SDK }} & Build Tools
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
@@ -48,11 +90,18 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager)"
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;${BUILD_TOOLS}"
+          echo "$SDK_DIR/build-tools/${BUILD_TOOLS}" >> "$GITHUB_PATH"
 
-      - name: Ensure debug keystore exists
+      - name: Restore or generate debug keystore
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -f debug.keystore ]; then
+            echo "Using existing debug.keystore"
+          elif [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64"
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "Generating fresh debug.keystore"
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -61,32 +110,125 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Velocity Simulator,O=Velocity,C=US"
           fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Velocity Simulator APK
+        id: build
         env:
           BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
+          mkdir -p dist
           if [ "$BUILD_TYPE" = "release" ]; then
             ./gradlew :app:assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk VelocitySimulator.apk
+            cp app/build/outputs/apk/release/app-release.apk dist/VelocitySimulator-release.apk
+            cp app/build/outputs/apk/release/app-release.apk dist/VelocitySimulator.apk
+          elif [ "$BUILD_TYPE" = "both" ]; then
+            ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk dist/VelocitySimulator-debug.apk
+            cp app/build/outputs/apk/release/app-release.apk dist/VelocitySimulator-release.apk
+            cp app/build/outputs/apk/release/app-release.apk dist/VelocitySimulator.apk
           else
             ./gradlew :app:assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk VelocitySimulator.apk
+            cp app/build/outputs/apk/debug/app-debug.apk dist/VelocitySimulator-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk dist/VelocitySimulator.apk
           fi
-          ls -lh VelocitySimulator.apk
+
+      - name: Verify APK signature, metadata & SHA-256 checksums
+        id: package
+        env:
+          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+        run: |
+          cd dist
+          echo "artifact_name=Velocity-Simulator-APK" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 🚀 Velocity Simulator APK Build Summary"
+            echo ""
+            echo "| Property | Value |"
+            echo "| :--- | :--- |"
+            echo "| **App Name** | Velocity Simulator |"
+            echo "| **Package ID** | \`${{ steps.meta.outputs.app_id }}\` |"
+            echo "| **Version** | \`${{ steps.meta.outputs.version_name }}\` (code \`${{ steps.meta.outputs.version_code }}\`) |"
+            echo "| **Variant** | \`$BUILD_TYPE\` |"
+            echo "| **Commit** | \`${GITHUB_SHA::7}\` |"
+            echo ""
+            echo "### Built Artifacts"
+            echo ""
+            echo "| File | Size | Signature | SHA-256 |"
+            echo "| :--- | :--- | :--- | :--- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f SHA256SUMS.txt
+          for apk in *.apk; do
+            SIZE=$(ls -lh "$apk" | awk '{print $5}')
+            HASH=$(sha256sum "$apk" | awk '{print $1}')
+            echo "$HASH  $apk" >> SHA256SUMS.txt
+
+            if command -v apksigner > /dev/null 2>&1; then
+              apksigner verify --print-certs "$apk" > /dev/null && SIG="✅ Verified" || SIG="⚠️ Unverified"
+            else
+              SIG="ℹ️ Skipped"
+            fi
+
+            if command -v aapt2 > /dev/null 2>&1; then
+              echo "Inspecting $apk:"
+              aapt2 dump badging "$apk" | grep -E "package:|application-label:" | head -n 5 || true
+            fi
+
+            echo "| \`$apk\` | \`$SIZE\` | $SIG | \`${HASH:0:16}…\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          cat SHA256SUMS.txt
+          ls -lh
 
       - name: Upload Velocity Simulator APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Velocity-Simulator-APK
-          path: VelocitySimulator.apk
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-apk
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == 'true'
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-apk.outputs.artifact_name }}
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}-{1}', needs.build-apk.outputs.version_name, github.run_number) }}
+          name: "Velocity Simulator v${{ needs.build-apk.outputs.version_name }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS.txt
+          body: |
+            ### 🏎️ Velocity Simulator (Android 3D)
+            - **Package ID:** `${{ needs.build-apk.outputs.app_id }}`
+            - **Version:** `v${{ needs.build-apk.outputs.version_name }}` (code `${{ needs.build-apk.outputs.version_code }}`)
+            - **Includes:** Expanded coastal island city, golden sandy beaches on all 4 sides, surrounding animated ocean, 4 wooden piers, 10 collectible orbs, sports cars, auto-rickshaws & multi-pass OpenGL ES 3.0 PBR rendering.
+
+            Download `VelocitySimulator.apk` below and verify against `SHA256SUMS.txt` if desired.

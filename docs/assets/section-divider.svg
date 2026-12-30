@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 26" width="1200" height="26" role="presentation">
+  <defs>
+    <linearGradient id="divGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0"/>
+      <stop offset="28%" stop-color="#38BDF8" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#FB923C" stop-opacity="0.95"/>
+      <stop offset="72%" stop-color="#FACC15" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path d="M0,13 Q150,4 300,13 T600,13 T900,13 T1200,13" fill="none" stroke="url(#divGrad)" stroke-width="2.5" stroke-linecap="round">
+    <animate attributeName="d"
+      values="M0,13 Q150,4 300,13 T600,13 T900,13 T1200,13;
+              M0,13 Q150,22 300,13 T600,13 T900,13 T1200,13;
+              M0,13 Q150,4 300,13 T600,13 T900,13 T1200,13"
+      dur="5s" repeatCount="indefinite"/>
+  </path>
+  <circle cx="600" cy="13" r="4" fill="#FFD166">
+    <animate attributeName="r" values="3.2;5;3.2" dur="2.6s" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0.7;1;0.7" dur="2.6s" repeatCount="indefinite"/>
+  </circle>
+</svg>
