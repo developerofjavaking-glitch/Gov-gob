@@ -15,4 +15,5 @@ Native Android rewrite of **Explorer**, built with **Kotlin**, **Jetpack Compose
 
 ## Build
 - Kotlin + Jetpack Compose + Material 3 + OpenGL ES
-- Open in Android Studio or build with `./gradlew assembleDebug`
+- **GitHub Actions (Direct APK)**: Push to `main` (or trigger **Build Explorer Android APK** manually in the **Actions** tab). No secrets are required — download `Explorer.apk` directly from **Artifacts → Explorer-Android-APK**.
+- **Local**: Open in Android Studio or build with `./gradlew :app:assembleDebug`
