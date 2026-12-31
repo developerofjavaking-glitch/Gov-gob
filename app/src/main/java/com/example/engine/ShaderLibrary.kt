@@ -201,26 +201,29 @@ object ShaderLibrary {
             // ── Special Mode: Surrounding Endless Ocean (Waves + Depth Tint + White Surf Foam + Sun Path) ──
             if (uWaterMode == 2) {
                 float d = islandBeachDist(vWorldPos.xz);
-                // Fade out inside dry inner island except river mouth channel X ∈ [41, 83]
-                bool inRiverMouth = (vWorldPos.x > 40.5 && vWorldPos.x < 83.5 && abs(vWorldPos.z) > 159.0);
+                // Fade out inside dry inner island except river mouth channel X ∈ [41.5, 82.5]
+                bool inRiverMouth = (vWorldPos.x > 41.5 && vWorldPos.x < 82.5 && abs(vWorldPos.z) > 158.5 && abs(vWorldPos.z) < 292.0);
+                float riverBlend = inRiverMouth ? (1.0 - smoothstep(160.0, 248.0, abs(vWorldPos.z))) : 0.0;
                 float shoreMask = inRiverMouth ? 1.0 : smoothstep(49.0, 56.0, d);
                 if (shoreMask <= 0.01) discard;
 
-                // Multi-frequency animated rolling ocean waves
+                // Multi-frequency animated rolling ocean waves (soften inside river channel to match river flow)
                 vec2 p = vWorldPos.xz;
-                float w1 = sin(p.x * 0.14 + uTime * 1.15 + p.y * 0.06) * 0.075;
-                float w2 = cos(p.y * 0.17 - uTime * 1.05 - p.x * 0.05) * 0.065;
-                float w3 = sin((p.x + p.y) * 0.34 + uTime * 2.1) * 0.032;
-                float w4 = cos((p.x - p.y) * 0.42 - uTime * 1.8) * 0.026;
+                float waveAmp = mix(1.0, 0.35, riverBlend);
+                float w1 = sin(p.x * 0.14 + uTime * 1.15 + p.y * 0.06) * 0.075 * waveAmp;
+                float w2 = cos(p.y * 0.17 - uTime * 1.05 - p.x * 0.05) * 0.065 * waveAmp;
+                float w3 = sin((p.x + p.y) * 0.34 + uTime * 2.1) * 0.032 * waveAmp;
+                float w4 = cos((p.x - p.y) * 0.42 - uTime * 1.8) * 0.026 * waveAmp;
                 N = normalize(vec3(w1 + w3, 1.0, w2 + w4));
                 vec3 H = normalize(V + L);
                 float NdotV = max(dot(N, V), 0.001);
 
-                // Turquoise shallow water -> rich deep ocean sapphire gradient
-                float depthT = inRiverMouth ? 0.25 : smoothstep(52.0, 138.0, d);
+                // Turquoise shallow water -> rich deep ocean sapphire gradient, seamlessly matching GLB river color
+                float depthT = inRiverMouth ? (0.20 * (1.0 - riverBlend)) : smoothstep(52.0, 138.0, d);
                 vec3 shallowCol = mix(vec3(0.08, 0.62, 0.68), vec3(0.18, 0.46, 0.56), float(uIsSunset) * 0.65);
                 vec3 deepCol = (uIsSunset == 1) ? vec3(0.04, 0.13, 0.28) : vec3(0.02, 0.14, 0.36);
-                vec3 oceanCol = mix(shallowCol, deepCol, depthT);
+                vec3 riverCol = vec3(0.11, 0.42, 0.66);
+                vec3 oceanCol = mix(mix(shallowCol, deepCol, depthT), riverCol, riverBlend);
 
                 // Scale brightness by sky ambiance for Night mode
                 float lightScale = clamp(uSunIntensity * 0.55 + length(uAmbientSky) * 0.48, 0.22, 1.35);
@@ -275,10 +278,10 @@ object ShaderLibrary {
                 rough = 0.09;
                 metal = 0.35;
             } else if (uIsSand == 1) {
-                // Warm grainy golden sand with glossy darker wet-sand shoreline near Y = -1.20m
+                // Warm grainy golden sand with glossy darker wet-sand shoreline near Y = -1.25m
                 float sandGrain = valueNoise(vWorldPos.xz * 1.45) * 0.10 - 0.05;
                 albedo = clamp(albedo + vec3(sandGrain, sandGrain * 0.85, sandGrain * 0.5), 0.0, 1.0);
-                float wet = 1.0 - smoothstep(-1.35, -0.35, vWorldPos.y);
+                float wet = 1.0 - smoothstep(-1.42, -0.38, vWorldPos.y);
                 albedo = mix(albedo, albedo * vec3(0.56, 0.52, 0.48), wet);
                 rough = mix(0.88, 0.22, wet);
                 N = normalize(N + vec3((n1 - n0) * 0.08, 0.0, (n2 - n0) * 0.08));

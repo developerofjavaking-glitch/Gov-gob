@@ -93,14 +93,16 @@ object WorldData {
     // Extended greenbelt / coastal promenade goes out to rounded half-extent 232m
     const val ISLAND_GREEN_HALF = 232f
     const val ISLAND_CORNER_RADIUS = 56f
-    // Golden sandy beach slopes down from 232m -> waterline at 286m -> shallow seabed 326m
+    // Golden sandy beach slopes down from 232m -> waterline at 286m -> shallow seabed 334m
     const val BEACH_WIDTH = 54f
     const val SHORELINE_DIST = ISLAND_GREEN_HALF + BEACH_WIDTH // ~286m
-    const val WATER_LEVEL = -1.20f
+    const val WATER_LEVEL = -1.25f // Exact match with GLB RiverAndWater Y = -1.25m
     const val SHALLOW_WATER_LIMIT = 296f // Player can wade knee-deep into surf!
     const val WORLD_HALF_EXTENT = 320f
     const val OCEAN_EXTENT = 1400f
     const val COASTAL_RING_COORD = 205f
+    const val ROAD_WIDTH = 13.0f // Exact match with GLB RoadH / RoadV width (±6.5m)
+    const val ROAD_HALF_WIDTH = 6.5f
 
     // River channel bounds running North-South straight into the surrounding ocean
     const val RIVER_MIN_X = 42f
@@ -144,17 +146,86 @@ object WorldData {
     }
 
     /**
-     * Checks whether (x, z) lies inside the wooden coastal beach piers.
+     * Checks whether (x, z) lies inside the wooden coastal beach piers OR their smooth entrance ramps
+     * connecting flush from the coastal ring boulevard (±211.5m, Y=0.05m) up to pier deck (±228m, Y=0.55m).
      */
     fun pierHeightAt(x: Float, z: Float): Float? {
-        // South Pier (from Z=230 to Z=310 at X=-30)
-        if (abs(x - (-30f)) <= 4.2f && z in 228f..310f) return 0.55f
-        // North Pier (from Z=-230 to Z=-310 at X=-30)
-        if (abs(x - (-30f)) <= 4.2f && z in -310f..-228f) return 0.55f
-        // West Pier (from X=-230 to X=-310 at Z=0)
-        if (abs(z) <= 4.2f && x in -310f..-228f) return 0.55f
-        // East Pier (from X=230 to X=310 at Z=0)
-        if (abs(z) <= 4.2f && x in 228f..310f) return 0.55f
+        val rampStart = COASTAL_RING_COORD + ROAD_HALF_WIDTH // 211.5f
+        val deckStart = 228f
+        val rampLen = deckStart - rampStart // 16.5f
+        val deckY = 0.55f
+        val baseY = 0.05f
+
+        // South Pier & Ramp (X=-30)
+        if (abs(x - (-30f)) <= 4.2f) {
+            if (z in deckStart..310f) return deckY
+            if (z in rampStart..deckStart) return baseY + ((z - rampStart) / rampLen) * (deckY - baseY)
+        }
+        // North Pier & Ramp (X=-30)
+        if (abs(x - (-30f)) <= 4.2f) {
+            if (z in -310f..-deckStart) return deckY
+            if (z in -deckStart..-rampStart) return baseY + ((-rampStart - z) / rampLen) * (deckY - baseY)
+        }
+        // West Pier & Ramp (Z=0)
+        if (abs(z) <= 4.2f) {
+            if (x in -310f..-deckStart) return deckY
+            if (x in -deckStart..-rampStart) return baseY + ((-rampStart - x) / rampLen) * (deckY - baseY)
+        }
+        // East Pier & Ramp (Z=0)
+        if (abs(z) <= 4.2f) {
+            if (x in deckStart..310f) return deckY
+            if (x in rampStart..deckStart) return baseY + ((x - rampStart) / rampLen) * (deckY - baseY)
+        }
+        return null
+    }
+
+    /**
+     * Exact walkable/drivable deck height across all 5 GLB city river bridges (including smooth
+     * concrete approach ramps from X=24..35 and X=89..100 up to the flat Y=1.82m span)
+     * AND the 2 arched coastal ring road river bridges at Z = ±205m.
+     */
+    fun bridgeHeightAt(x: Float, z: Float): Float? {
+        // 5 GLB city bridges along ROAD_Z: flat deck X∈[35..89] at Y=1.82, smooth ramps [24..35] & [89..100]
+        for (rz in ROAD_Z) {
+            if (abs(z - rz) <= ROAD_HALF_WIDTH + 0.15f) {
+                if (x in 35f..89f) return 1.82f
+                if (x in 24f..35f) {
+                    val t = ((x - 24f) / 11f).coerceIn(0f, 1f)
+                    val s = t * t * (3f - 2f * t)
+                    return 0.04f + s * (1.82f - 0.04f)
+                }
+                if (x in 89f..100f) {
+                    val t = ((100f - x) / 11f).coerceIn(0f, 1f)
+                    val s = t * t * (3f - 2f * t)
+                    return 0.04f + s * (1.82f - 0.04f)
+                }
+            }
+        }
+        // 2 Coastal ring road arched bridges at Z = ±205m spanning X∈[38..86]
+        val rc = COASTAL_RING_COORD
+        if (abs(z - rc) <= ROAD_HALF_WIDTH + 0.15f || abs(z + rc) <= ROAD_HALF_WIDTH + 0.15f) {
+            if (x in 38f..86f) {
+                val t = ((x - 38f) / 48f).coerceIn(0f, 1f)
+                return 0.05f + sin(t * Math.PI).toFloat() * 1.72f
+            }
+        }
+        return null
+    }
+
+    /**
+     * Grand marble front/side stairs leading smoothly up onto Civic Hall Plaza (X=83..117, Z=-44..-16, Y=1.40m).
+     */
+    fun civicStairsHeightAt(x: Float, z: Float): Float? {
+        // South wide entrance staircase (Z = -16..-11.5, X = 92..108)
+        if (x in 92f..108f && z in -16.2f..-11.2f) {
+            val t = ((-11.2f - z) / 5.0f).coerceIn(0f, 1f)
+            return t * 1.40f
+        }
+        // West plaza stairs (X = 78.2..83.2, Z = -36..-24)
+        if (z in -36f..-24f && x in 78.2f..83.2f) {
+            val t = ((x - 78.2f) / 5.0f).coerceIn(0f, 1f)
+            return t * 1.40f
+        }
         return null
     }
 
@@ -191,7 +262,10 @@ object WorldData {
         DistrictZone("beach_north", "PALM NORTH BEACH", 0f, 4f, -260f, 240f, 12f, 45f),
         DistrictZone("beach_west", "GOLDEN WEST BEACH", -260f, 4f, 0f, 45f, 12f, 220f),
         DistrictZone("beach_east", "BAYVIEW EAST BEACH", 260f, 4f, 0f, 45f, 12f, 220f),
-        DistrictZone("promenade", "COASTAL PROMENADE", 0f, 4f, 200f, 210f, 10f, 22f)
+        DistrictZone("promenade_s", "SOUTH PROMENADE", 0f, 4f, 200f, 220f, 10f, 24f),
+        DistrictZone("promenade_n", "NORTH PROMENADE", 0f, 4f, -200f, 220f, 10f, 24f),
+        DistrictZone("promenade_w", "WEST PROMENADE", -200f, 4f, 0f, 24f, 10f, 185f),
+        DistrictZone("promenade_e", "EAST PROMENADE", 200f, 4f, 0f, 24f, 10f, 185f)
     )
 
     // 10 Collectible City & Beach Orbs (6 original city + 4 scenic ocean pier/beach orbs)
@@ -214,8 +288,8 @@ object WorldData {
     const val CARS_PER_ROAD = 2
     const val CAR_MIN_SPEED = 10f
     const val CAR_MAX_SPEED = 18f
-    const val CAR_LANE_OFFSET = 3.1f
-    const val CAR_WRAP_BOUND = 198f // Traffic now flows cleanly to the coastal ring road!
+    const val CAR_LANE_OFFSET = 3.25f
+    const val CAR_WRAP_BOUND = 192f // Wraps smoothly right before the coastal ring intersections
 
     val CAR_COLORS: Array<FloatArray> = arrayOf(
         floatArrayOf(0.94f, 0.27f, 0.27f), // Red

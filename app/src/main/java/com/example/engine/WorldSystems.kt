@@ -181,24 +181,24 @@ class NpcSystem {
             floatArrayOf(-8f, -10f, -8f, -50f),
             floatArrayOf(8f, -10f, 8f, -50f),
             floatArrayOf(-50f, -52f, -10f, -52f),
-            // Civic Hall Plaza promenade
+            // Civic Hall Plaza promenade (clear of marble grand staircase at Z=-11.2..-16.2)
             floatArrayOf(88f, -18f, 112f, -18f),
-            floatArrayOf(90f, -13f, 110f, -13f),
-            // Bridge approaches
-            floatArrayOf(33f, -16f, 33f, 16f),
-            floatArrayOf(89f, -16f, 89f, 16f),
+            floatArrayOf(90f, -9.5f, 110f, -9.5f),
+            // Bridge approaches (clear of bridge ramps)
+            floatArrayOf(21f, -16f, 21f, 16f),
+            floatArrayOf(103f, -16f, 103f, 16f),
             // Harbor Warehouse approach sidewalk
             floatArrayOf(110f, 12f, 110f, 52f),
             floatArrayOf(126f, 12f, 126f, 52f),
             // Beach promenade & 4 scenic ocean piers
-            floatArrayOf(-30f, 240f, -30f, 296f),
-            floatArrayOf(-30f, -240f, -30f, -296f),
-            floatArrayOf(-240f, 0f, -296f, 0f),
-            floatArrayOf(240f, 0f, 296f, 0f),
-            floatArrayOf(-90f, 248f, -44f, 248f),
-            floatArrayOf(-90f, -248f, -44f, -248f),
-            floatArrayOf(-248f, 20f, -248f, 90f),
-            floatArrayOf(248f, 20f, 248f, 90f)
+            floatArrayOf(-30f, 234f, -30f, 294f),
+            floatArrayOf(-30f, -234f, -30f, -294f),
+            floatArrayOf(-234f, 0f, -294f, 0f),
+            floatArrayOf(234f, 0f, 294f, 0f),
+            floatArrayOf(-92f, 248f, -44f, 248f),
+            floatArrayOf(-92f, -248f, -44f, -248f),
+            floatArrayOf(-248f, 20f, -248f, 92f),
+            floatArrayOf(248f, 20f, 248f, 92f)
         )
 
         val rng = Random(99)

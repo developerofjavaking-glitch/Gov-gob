@@ -72,25 +72,27 @@ class WorldCollision(scene: GlbCityScene) {
         rects.add(MinimapRect(-52f, 8f, -8f, 52f, MinimapCategory.PARK))
 
         val rc = WorldData.COASTAL_RING_COORD
-        // Coastal ring road
-        rects.add(MinimapRect(-rc - 5.5f, -rc - 5.5f, -rc + 5.5f, rc + 5.5f, MinimapCategory.ROAD))
-        rects.add(MinimapRect(rc - 5.5f, -rc - 5.5f, rc + 5.5f, rc + 5.5f, MinimapCategory.ROAD))
-        rects.add(MinimapRect(-rc - 5.5f, -rc - 5.5f, rc + 5.5f, -rc + 5.5f, MinimapCategory.ROAD))
-        rects.add(MinimapRect(-rc - 5.5f, rc - 5.5f, rc + 5.5f, rc + 5.5f, MinimapCategory.ROAD))
+        val rhw = WorldData.ROAD_HALF_WIDTH // 6.5f
+        // Coastal ring road (exact 13.0m width)
+        rects.add(MinimapRect(-rc - rhw, -rc - rhw, -rc + rhw, rc + rhw, MinimapCategory.ROAD))
+        rects.add(MinimapRect(rc - rhw, -rc - rhw, rc + rhw, rc + rhw, MinimapCategory.ROAD))
+        rects.add(MinimapRect(-rc - rhw, -rc - rhw, rc + rhw, -rc + rhw, MinimapCategory.ROAD))
+        rects.add(MinimapRect(-rc - rhw, rc - rhw, rc + rhw, rc + rhw, MinimapCategory.ROAD))
 
-        // City roads extended to connect directly into the coastal ring road
+        // City roads extended flush into the coastal ring road
         for (rz in WorldData.ROAD_Z) {
-            rects.add(MinimapRect(-rc, rz - 5.5f, rc, rz + 5.5f, MinimapCategory.ROAD))
+            rects.add(MinimapRect(-rc, rz - rhw, rc, rz + rhw, MinimapCategory.ROAD))
         }
         for (rx in WorldData.ROAD_X) {
-            rects.add(MinimapRect(rx - 5.5f, -rc, rx + 5.5f, rc, MinimapCategory.ROAD))
+            rects.add(MinimapRect(rx - rhw, -rc, rx + rhw, rc, MinimapCategory.ROAD))
         }
 
-        // 4 Wooden ocean piers on minimap (harbor wood tone)
-        rects.add(MinimapRect(-34.2f, 228f, -25.8f, 310f, MinimapCategory.HARBOR))
-        rects.add(MinimapRect(-34.2f, -310f, -25.8f, -228f, MinimapCategory.HARBOR))
-        rects.add(MinimapRect(-310f, -4.2f, -228f, 4.2f, MinimapCategory.HARBOR))
-        rects.add(MinimapRect(228f, -4.2f, 310f, 4.2f, MinimapCategory.HARBOR))
+        // 4 Wooden ocean piers + smooth entrance ramps from coastal ring road (±211.5..±310)
+        val rampStart = rc + rhw
+        rects.add(MinimapRect(-34.2f, rampStart, -25.8f, 310f, MinimapCategory.HARBOR))
+        rects.add(MinimapRect(-34.2f, -310f, -25.8f, -rampStart, MinimapCategory.HARBOR))
+        rects.add(MinimapRect(-310f, -4.2f, -rampStart, 4.2f, MinimapCategory.HARBOR))
+        rects.add(MinimapRect(rampStart, -4.2f, 310f, 4.2f, MinimapCategory.HARBOR))
 
         val buildingFootprintSeen = HashSet<Long>()
 
@@ -190,19 +192,27 @@ class WorldCollision(scene: GlbCityScene) {
             }
         }
 
-        // Guardrails along the 5 city bridges + 2 new coastal ring bridges over X ∈ [41, 83]
-        val allBridgeZs = WorldData.ROAD_Z + floatArrayOf(-rc, rc)
-        for (rz in allBridgeZs) {
-            wallGrid.forEachCell(41f, 83f, rz - 6.6f, rz - 6.0f, WallSeg(41f, rz - 6.3f, 83f, rz - 6.3f, 0f, 3.0f))
-            wallGrid.forEachCell(41f, 83f, rz + 6.0f, rz + 6.6f, WallSeg(41f, rz + 6.3f, 83f, rz + 6.3f, 0f, 3.0f))
+        // Guardrails along the 5 GLB city bridges (including ramps X∈[24..100])
+        for (rz in WorldData.ROAD_Z) {
+            val zN = rz - rhw - 0.15f
+            val zS = rz + rhw + 0.15f
+            wallGrid.forEachCell(24f, 100f, zN - 0.3f, zN + 0.3f, WallSeg(24f, zN, 100f, zN, 0f, 3.6f))
+            wallGrid.forEachCell(24f, 100f, zS - 0.3f, zS + 0.3f, WallSeg(24f, zS, 100f, zS, 0f, 3.6f))
+        }
+        // Guardrails along the 2 coastal ring road bridges over X ∈ [38..86]
+        for (bz in floatArrayOf(-rc, rc)) {
+            val zN = bz - rhw - 0.15f
+            val zS = bz + rhw + 0.15f
+            wallGrid.forEachCell(38f, 86f, zN - 0.3f, zN + 0.3f, WallSeg(38f, zN, 86f, zN, 0f, 3.6f))
+            wallGrid.forEachCell(38f, 86f, zS - 0.3f, zS + 0.3f, WallSeg(38f, zS, 86f, zS, 0f, 3.6f))
         }
 
-        // River embankment extension guardrails from Z = ±160m to ±230m (leaving coastal bridges at ±205 open)
-        for (sideX in floatArrayOf(WorldData.RIVER_MIN_X - 0.5f, WorldData.RIVER_MAX_X + 0.5f)) {
-            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, 160f, 199f, WallSeg(sideX, 160f, sideX, 199f, -2f, 2.5f))
-            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, 211f, 232f, WallSeg(sideX, 211f, sideX, 232f, -2f, 2.5f))
-            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, -199f, -160f, WallSeg(sideX, -199f, sideX, -160f, -2f, 2.5f))
-            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, -232f, -211f, WallSeg(sideX, -232f, sideX, -211f, -2f, 2.5f))
+        // River embankment extension walls from Z = ±160m to ±234m (leaving 13m coastal bridges open)
+        for (sideX in floatArrayOf(WorldData.RIVER_MIN_X - 0.45f, WorldData.RIVER_MAX_X + 0.45f)) {
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, 160f, rc - rhw, WallSeg(sideX, 160f, sideX, rc - rhw, -2f, 2.5f))
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, rc + rhw, 234f, WallSeg(sideX, rc + rhw, sideX, 234f, -2f, 2.5f))
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, -(rc - rhw), -160f, WallSeg(sideX, -(rc - rhw), sideX, -160f, -2f, 2.5f))
+            wallGrid.forEachCell(sideX - 0.5f, sideX + 0.5f, -234f, -(rc + rhw), WallSeg(sideX, -234f, sideX, -(rc + rhw), -2f, 2.5f))
         }
 
         // Register city tree trunk colliders extracted by GlbLoader
@@ -210,17 +220,32 @@ class WorldCollision(scene: GlbCityScene) {
             addTrunkCollider(TrunkCollider(t.first, t.second, 0.52f))
         }
 
-        // Wooden pier side railings so player walks safely along all 4 ocean piers
-        for (px in floatArrayOf(-30f)) {
-            wallGrid.forEachCell(px - 4.3f, px - 3.7f, 232f, 302f, WallSeg(px - 3.95f, 232f, px - 3.95f, 302f, 0f, 3.0f))
-            wallGrid.forEachCell(px + 3.7f, px + 4.3f, 232f, 302f, WallSeg(px + 3.95f, 232f, px + 3.95f, 302f, 0f, 3.0f))
-            wallGrid.forEachCell(px - 4.3f, px - 3.7f, -302f, -232f, WallSeg(px - 3.95f, -302f, px - 3.95f, -232f, 0f, 3.0f))
-            wallGrid.forEachCell(px + 3.7f, px + 4.3f, -302f, -232f, WallSeg(px + 3.95f, -302f, px + 3.95f, -232f, 0f, 3.0f))
-        }
-        wallGrid.forEachCell(-302f, -232f, -4.3f, -3.7f, WallSeg(-302f, -3.95f, -232f, -3.95f, 0f, 3.0f))
-        wallGrid.forEachCell(-302f, -232f, 3.7f, 4.3f, WallSeg(-302f, 3.95f, -232f, 3.95f, 0f, 3.0f))
-        wallGrid.forEachCell(232f, 302f, -4.3f, -3.7f, WallSeg(232f, -3.95f, 302f, -3.95f, 0f, 3.0f))
-        wallGrid.forEachCell(232f, 302f, 3.7f, 4.3f, WallSeg(232f, 3.95f, 302f, 3.95f, 0f, 3.0f))
+        // Enclosed wooden pier railings (ramps + walkways + front & side end viewing platforms)
+        val px = -30f
+        // South Pier
+        wallGrid.forEachCell(px - 4.3f, px - 3.7f, rampStart, 301.5f, WallSeg(px - 3.95f, rampStart, px - 3.95f, 301.5f, 0f, 3.0f))
+        wallGrid.forEachCell(px + 3.7f, px + 4.3f, rampStart, 301.5f, WallSeg(px + 3.95f, rampStart, px + 3.95f, 301.5f, 0f, 3.0f))
+        wallGrid.forEachCell(px - 5.9f, px + 5.9f, 309.5f, 310.2f, WallSeg(px - 5.8f, 309.85f, px + 5.8f, 309.85f, 0f, 3.0f))
+        wallGrid.forEachCell(px - 6.0f, px - 5.5f, 301.2f, 310.2f, WallSeg(px - 5.75f, 301.2f, px - 5.75f, 310.0f, 0f, 3.0f))
+        wallGrid.forEachCell(px + 5.5f, px + 6.0f, 301.2f, 310.2f, WallSeg(px + 5.75f, 301.2f, px + 5.75f, 310.0f, 0f, 3.0f))
+        // North Pier
+        wallGrid.forEachCell(px - 4.3f, px - 3.7f, -301.5f, -rampStart, WallSeg(px - 3.95f, -301.5f, px - 3.95f, -rampStart, 0f, 3.0f))
+        wallGrid.forEachCell(px + 3.7f, px + 4.3f, -301.5f, -rampStart, WallSeg(px + 3.95f, -301.5f, px + 3.95f, -rampStart, 0f, 3.0f))
+        wallGrid.forEachCell(px - 5.9f, px + 5.9f, -310.2f, -309.5f, WallSeg(px - 5.8f, -309.85f, px + 5.8f, -309.85f, 0f, 3.0f))
+        wallGrid.forEachCell(px - 6.0f, px - 5.5f, -310.2f, -301.2f, WallSeg(px - 5.75f, -310.0f, px - 5.75f, -301.2f, 0f, 3.0f))
+        wallGrid.forEachCell(px + 5.5f, px + 6.0f, -310.2f, -301.2f, WallSeg(px + 5.75f, -310.0f, px + 5.75f, -301.2f, 0f, 3.0f))
+        // West Pier
+        wallGrid.forEachCell(-301.5f, -rampStart, -4.3f, -3.7f, WallSeg(-301.5f, -3.95f, -rampStart, -3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(-301.5f, -rampStart, 3.7f, 4.3f, WallSeg(-301.5f, 3.95f, -rampStart, 3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(-310.2f, -309.5f, -5.9f, 5.9f, WallSeg(-309.85f, -5.8f, -309.85f, 5.8f, 0f, 3.0f))
+        wallGrid.forEachCell(-310.2f, -301.2f, -6.0f, -5.5f, WallSeg(-310.0f, -5.75f, -301.2f, -5.75f, 0f, 3.0f))
+        wallGrid.forEachCell(-310.2f, -301.2f, 5.5f, 6.0f, WallSeg(-310.0f, 5.75f, -301.2f, 5.75f, 0f, 3.0f))
+        // East Pier
+        wallGrid.forEachCell(rampStart, 301.5f, -4.3f, -3.7f, WallSeg(rampStart, -3.95f, 301.5f, -3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(rampStart, 301.5f, 3.7f, 4.3f, WallSeg(rampStart, 3.95f, 301.5f, 3.95f, 0f, 3.0f))
+        wallGrid.forEachCell(309.5f, 310.2f, -5.9f, 5.9f, WallSeg(309.85f, -5.8f, 309.85f, 5.8f, 0f, 3.0f))
+        wallGrid.forEachCell(301.2f, 310.2f, -6.0f, -5.5f, WallSeg(301.2f, -5.75f, 310.0f, -5.75f, 0f, 3.0f))
+        wallGrid.forEachCell(301.2f, 310.2f, 5.5f, 6.0f, WallSeg(301.2f, 5.75f, 310.0f, 5.75f, 0f, 3.0f))
 
         minimapRects = rects
     }
@@ -287,21 +312,25 @@ class WorldCollision(scene: GlbCityScene) {
             }
         }
 
-        // 2. Wooden ocean piers
+        // 2. Wooden ocean piers & smooth entrance ramps
         val pierY = WorldData.pierHeightAt(px, pz)
         if (pierY != null && pierY <= maxAllowedY && pierY > bestY) {
             bestY = pierY
         }
 
-        // 3. Coastal ring road river bridges at Z = ±205m spanning X ∈ [38..86]
-        val rc = WorldData.COASTAL_RING_COORD
-        if (px in 38f..86f && (abs(pz - rc) < 6.0f || abs(pz + rc) < 6.0f)) {
-            val t = ((px - 38f) / 48f).coerceIn(0f, 1f)
-            val bridgeY = 0.06f + kotlin.math.sin(t * kotlin.math.PI).toFloat() * 1.65f
-            if (bridgeY <= maxAllowedY && bridgeY > bestY) bestY = bridgeY
+        // 3. All 5 GLB city bridges (with smooth concrete approach ramps) + 2 coastal ring arched bridges
+        val bridgeY = WorldData.bridgeHeightAt(px, pz)
+        if (bridgeY != null && bridgeY <= maxAllowedY && bridgeY > bestY) {
+            bestY = bridgeY
         }
 
-        // 4. Analytical fallback for outer greenbelt, golden sloping beaches, seabed & tiny GLB seams
+        // 4. Grand marble entrance stairs leading up to Civic Hall Plaza (Y = 1.40m)
+        val stairY = WorldData.civicStairsHeightAt(px, pz)
+        if (stairY != null && stairY <= maxAllowedY && stairY > bestY) {
+            bestY = stairY
+        }
+
+        // 5. Analytical fallback for outer greenbelt, golden sloping beaches, seabed & tiny GLB seams
         if (!bestY.isFinite()) {
             val inRiverChannel = px in (WorldData.RIVER_MIN_X + 0.5f)..(WorldData.RIVER_MAX_X - 0.5f) && abs(pz) < WorldData.ISLAND_GREEN_HALF
             bestY = if (inRiverChannel) {

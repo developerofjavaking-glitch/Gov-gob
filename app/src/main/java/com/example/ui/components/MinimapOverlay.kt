@@ -76,8 +76,8 @@ fun MinimapOverlay(
             val h = size.height
             val cx = w * 0.5f
             val cy = h * 0.5f
-            // Expanded radar view showing city blocks, coastal ring, golden beaches & ocean
-            val pxPerMeter = w / 228f
+            // Expanded radar view showing city blocks, coastal ring, golden beaches, piers & ocean
+            val pxPerMeter = w / 264f
 
             withTransform({
                 rotate(degrees = -playerYawDeg, pivot = Offset(cx, cy))
@@ -153,6 +153,16 @@ fun MinimapOverlay(
                     )
                 }
 
+                // Coastal ring boulevard outline (matches rounded corner fillets!)
+                val rc = WorldData.COASTAL_RING_COORD
+                drawRoundRect(
+                    color = MapRoad,
+                    topLeft = Offset(-rc * pxPerMeter, -rc * pxPerMeter),
+                    size = Size(rc * 2f * pxPerMeter, rc * 2f * pxPerMeter),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(18f * pxPerMeter),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = WorldData.ROAD_WIDTH * pxPerMeter)
+                )
+
                 // Moving AI traffic blips (yellow-green for Auto-rickshaws, racing orange for Sports Cars)
                 for (car in carBlips) {
                     drawCircle(
@@ -161,6 +171,18 @@ fun MinimapOverlay(
                         center = Offset(car.x * pxPerMeter, car.z * pxPerMeter)
                     )
                 }
+
+                // Northeast Coastal Lighthouse beacon marker (222, -218)
+                drawCircle(
+                    color = Color(0xFFEF4444),
+                    radius = 3.2.dp.toPx(),
+                    center = Offset(222f * pxPerMeter, -218f * pxPerMeter)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 1.6.dp.toPx(),
+                    center = Offset(222f * pxPerMeter, -218f * pxPerMeter)
+                )
 
                 // Uncollected golden City Orb markers
                 for (i in WorldData.COLLECTIBLE_ORBS.indices) {

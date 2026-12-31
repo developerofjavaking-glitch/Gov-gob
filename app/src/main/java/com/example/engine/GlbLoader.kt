@@ -140,7 +140,7 @@ object GlbLoader {
 
     // Asset-specific road-blocking tree exclusion zone for big_city_unity_map.glb (ROAD_X = 118)
     private val CITY_MAP_ROAD_EXCLUSIONS = listOf(
-        Triple(117.3f, -13.0f, 4.6f)
+        Triple(117.3f, -13.0f, 5.8f)
     )
 
     fun loadFromAssets(context: Context, assetName: String): GlbCityScene {

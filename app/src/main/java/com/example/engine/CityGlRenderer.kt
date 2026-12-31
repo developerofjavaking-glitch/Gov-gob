@@ -319,8 +319,15 @@ class CityGlRenderer(
     private lateinit var islandBeachSandMesh: GpuSimpleMesh
     private lateinit var islandCoastalRoadMesh: GpuSimpleMesh
     private lateinit var islandCoastalStripeMesh: GpuSimpleMesh
+    private lateinit var islandBridgeStructMesh: GpuSimpleMesh
+    private lateinit var islandBridgeArchMesh: GpuSimpleMesh
+    private lateinit var islandCivicStepsMesh: GpuSimpleMesh
     private lateinit var islandPierDeckMesh: GpuSimpleMesh
     private lateinit var islandPierRailMesh: GpuSimpleMesh
+    private lateinit var islandPierLampMesh: GpuSimpleMesh
+    private lateinit var islandLighthouseBodyMesh: GpuSimpleMesh
+    private lateinit var islandLighthouseAccentMesh: GpuSimpleMesh
+    private lateinit var islandLighthouseBeaconMesh: GpuSimpleMesh
     private lateinit var islandOceanMesh: GpuSimpleMesh
     private lateinit var islandPalmTrunkMesh: GpuSimpleMesh
     private lateinit var islandPalmFrondMesh: GpuSimpleMesh
@@ -373,14 +380,14 @@ class CityGlRenderer(
     private var partColFb: FloatBuffer = allocFloatBuf(particles.maxParticles * 4)
     private var partSizeFb: FloatBuffer = allocFloatBuf(particles.maxParticles)
 
-    // Lamp volumetric light cone anchor spots (around Central Park, Bridge & Downtown avenue)
+    // Lamp volumetric light cone anchor spots (Central Park, elevated Bridge deck, Civic Plaza & Piers)
     private val lampSpots = arrayOf(
         floatArrayOf(-45f, 6.0f, 38f), floatArrayOf(-15f, 6.0f, 38f),
         floatArrayOf(-45f, 6.0f, 22f), floatArrayOf(-15f, 6.0f, 22f),
         floatArrayOf(-30f, 6.0f, 8f), floatArrayOf(-6f, 6.0f, -6f),
-        floatArrayOf(6f, 6.0f, -6f), floatArrayOf(46f, 6.0f, -5.5f),
-        floatArrayOf(62f, 6.2f, 5.5f), floatArrayOf(78f, 6.0f, -5.5f),
-        floatArrayOf(94f, 6.0f, -18f), floatArrayOf(108f, 6.0f, -18f)
+        floatArrayOf(6f, 6.0f, -6f), floatArrayOf(46f, 7.8f, -5.5f),
+        floatArrayOf(62f, 7.8f, 5.5f), floatArrayOf(78f, 7.8f, -5.5f),
+        floatArrayOf(94f, 6.0f, -15f), floatArrayOf(106f, 6.0f, -15f)
     )
 
     // Player physics state
@@ -640,8 +647,15 @@ class CityGlRenderer(
         islandBeachSandMesh = uploadSimpleMesh(islandData.beachSandMesh)
         islandCoastalRoadMesh = uploadSimpleMesh(islandData.coastalRoadMesh)
         islandCoastalStripeMesh = uploadSimpleMesh(islandData.coastalStripeMesh)
+        islandBridgeStructMesh = uploadSimpleMesh(islandData.bridgeStructMesh)
+        islandBridgeArchMesh = uploadSimpleMesh(islandData.bridgeArchMesh)
+        islandCivicStepsMesh = uploadSimpleMesh(islandData.civicStepsMesh)
         islandPierDeckMesh = uploadSimpleMesh(islandData.pierDeckMesh)
         islandPierRailMesh = uploadSimpleMesh(islandData.pierRailMesh)
+        islandPierLampMesh = uploadSimpleMesh(islandData.pierLampMesh)
+        islandLighthouseBodyMesh = uploadSimpleMesh(islandData.lighthouseBodyMesh)
+        islandLighthouseAccentMesh = uploadSimpleMesh(islandData.lighthouseAccentMesh)
+        islandLighthouseBeaconMesh = uploadSimpleMesh(islandData.lighthouseBeaconMesh)
         islandOceanMesh = uploadSimpleMesh(islandData.oceanMesh)
         islandPalmTrunkMesh = uploadSimpleMesh(islandData.palmTrunkMesh)
         islandPalmFrondMesh = uploadSimpleMesh(islandData.palmFrondMesh)
@@ -1066,17 +1080,14 @@ class CityGlRenderer(
         return Pair(cos(yr).toFloat(), -sin(yr).toFloat())
     }
 
-    private fun vehicleGroundLift(x: Float): Float {
-        return if (x in 38f..86f) 1.48f * sin(((x - 38f) / 48f) * PI).toFloat().coerceAtLeast(0f) else 0f
-    }
-
     private fun vehicleGroundY(x: Float, z: Float): Float {
-        val bridgeLift = vehicleGroundLift(x)
-        if (bridgeLift > 0.05f) return 0.08f + bridgeLift
+        WorldData.bridgeHeightAt(x, z)?.let { return it + 0.04f }
+        WorldData.pierHeightAt(x, z)?.let { return it + 0.04f }
+        WorldData.civicStairsHeightAt(x, z)?.let { return it + 0.04f }
         return if (WorldData.beachDistance(x, z) > 0f) {
-            WorldData.outerTerrainHeight(x, z) + 0.08f
+            WorldData.outerTerrainHeight(x, z) + 0.06f
         } else {
-            0.08f
+            0.06f
         }
     }
 
@@ -1477,7 +1488,7 @@ class CityGlRenderer(
         v.exhaustTimer += dt
         if (v.exhaustTimer >= (if (throttle) 0.08f else 0.28f)) {
             v.exhaustTimer = 0f
-            particles.emitExhaust(v.x, vehicleGroundLift(v.x) + 0.12f, v.z, fx, fz, v.isAuto)
+            particles.emitExhaust(v.x, vehicleGroundY(v.x, v.z) + 0.06f, v.z, fx, fz, v.isAuto)
         }
     }
 
@@ -1492,7 +1503,7 @@ class CityGlRenderer(
                 d.y += d.vy * dt
                 d.z += d.vz * dt
                 d.rollDeg += d.rollVel * dt
-                val gy = WorldData.outerTerrainHeight(d.x, d.z)
+                val gy = vehicleGroundY(d.x, d.z) - 0.04f
                 if (d.y <= gy) {
                     d.y = gy
                     d.vy = 0f
@@ -1580,7 +1591,7 @@ class CityGlRenderer(
                 v.exhaustTimer = 0f
                 val dxP = v.x - playerX; val dzP = v.z - playerZ
                 if (dxP * dxP + dzP * dzP < 48f * 48f) {
-                    particles.emitExhaust(v.x, 0.12f, v.z, fx, fz, v.isAuto)
+                    particles.emitExhaust(v.x, vehicleGroundY(v.x, v.z) + 0.04f, v.z, fx, fz, v.isAuto)
                 }
             }
 
@@ -1794,9 +1805,14 @@ class CityGlRenderer(
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, humanTorsoMesh.ibo)
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, humanTorsoMesh.indexCount, humanTorsoMesh.indexType, 0)
         }
-        // Cast shadows for ocean piers, lifeguard towers, umbrellas & coastal trees
+        // Cast shadows for bridges, ramps, piers, lighthouse, lifeguard towers, umbrellas & coastal trees
         GLES30.glUniformMatrix4fv(uLightMvp, 1, false, lightVp, 0)
-        for (sm in arrayOf(islandPierDeckMesh, islandLifeguardMesh, islandPalmTrunkMesh, islandPalmFrondMesh, islandParkTrunkMesh, islandParkLeafMesh, islandUmbRedMesh, islandUmbBlueMesh)) {
+        for (sm in arrayOf(
+            islandBridgeStructMesh, islandBridgeArchMesh, islandCivicStepsMesh,
+            islandPierDeckMesh, islandLighthouseBodyMesh, islandLighthouseAccentMesh,
+            islandLifeguardMesh, islandPalmTrunkMesh, islandPalmFrondMesh,
+            islandParkTrunkMesh, islandParkLeafMesh, islandUmbRedMesh, islandUmbBlueMesh
+        )) {
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sm.vbo)
             GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
             GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, sm.ibo)
@@ -1896,8 +1912,8 @@ class CityGlRenderer(
         GLES30.glUniform1i(uIsFoliage, 0)
         GLES30.glUniform1f(uAlphaCutoff, 0f)
 
-        // Expanded Coastal Island, Golden Sandy Beaches, Coastal Ring Road, Ocean Piers & Props
-        drawIslandWorld(activeVp)
+        // Expanded Coastal Island, Golden Sandy Beaches, Bridges, Piers, Lighthouse & Props
+        drawIslandWorld(activeVp, preset.emissiveBoost)
 
         // Detailed Sports Cars & Auto-Rickshaws
         drawDetailedTraffic(activeVp, preset.emissiveBoost)
@@ -2017,29 +2033,42 @@ class CityGlRenderer(
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, p.indexCount, p.indexType, 0)
     }
 
-    private fun drawIslandWorld(activeVp: FloatArray) {
+    private fun drawIslandWorld(activeVp: FloatArray, emissiveBoost: Float) {
         GLES30.glDisableVertexAttribArray(2)
         GLES30.glUniform1i(uUseTex, 0)
         GLES30.glUniform1i(uWaterMode, 0)
         GLES30.glUniformMatrix4fv(uModel, 1, false, identity, 0)
         GLES30.glUniformMatrix4fv(uMvp, 1, false, activeVp, 0)
 
-        // Greenbelt park expansion & river concrete embankment walls
+        // Gap-free greenbelt park expansion & river concrete embankment walls
         drawSimpleMesh(islandOuterLandMesh, 0.24f, 0.44f, 0.24f, 1f, 0f, 0f, 0f, 0.0f, 0.88f)
-        drawSimpleMesh(islandRiverbankMesh, 0.52f, 0.54f, 0.56f, 1f, 0f, 0f, 0f, 0.05f, 0.82f)
+        drawSimpleMesh(islandRiverbankMesh, 0.62f, 0.64f, 0.67f, 1f, 0f, 0f, 0f, 0.05f, 0.82f)
 
         // Golden sandy sloping beaches with wet-sand shoreline darkening & glossy sheen
         GLES30.glUniform1i(uIsSand, 1)
         drawSimpleMesh(islandBeachSandMesh, 0.84f, 0.72f, 0.49f, 1f, 0f, 0f, 0f, 0.0f, 0.88f)
         GLES30.glUniform1i(uIsSand, 0)
 
-        // Coastal ring road, river bridges & lane markings
+        // Coastal ring road, full-width city connectors, bridge ramps, concrete parapets & arch ribs
         drawSimpleMesh(islandCoastalRoadMesh, 0.20f, 0.22f, 0.25f, 1f, 0f, 0f, 0f, 0.04f, 0.80f)
-        drawSimpleMesh(islandCoastalStripeMesh, 0.90f, 0.84f, 0.56f, 1f, 0f, 0f, 0f, 0.05f, 0.65f)
+        drawSimpleMesh(islandCoastalStripeMesh, 0.92f, 0.85f, 0.50f, 1f, 0f, 0f, 0f, 0.05f, 0.65f)
+        drawSimpleMesh(islandBridgeStructMesh, 0.78f, 0.80f, 0.82f, 1f, 0f, 0f, 0f, 0.06f, 0.76f)
+        drawSimpleMesh(islandBridgeArchMesh, 0.92f, 0.94f, 0.96f, 1f, 0f, 0f, 0f, 0.45f, 0.35f)
 
-        // 4 Wooden Ocean Piers (decks, rails & pilings)
-        drawSimpleMesh(islandPierDeckMesh, 0.52f, 0.36f, 0.22f, 1f, 0f, 0f, 0f, 0.02f, 0.84f)
-        drawSimpleMesh(islandPierRailMesh, 0.36f, 0.25f, 0.16f, 1f, 0f, 0f, 0f, 0.02f, 0.88f)
+        // Grand marble stairs for Civic Hall Plaza
+        drawSimpleMesh(islandCivicStepsMesh, 0.84f, 0.82f, 0.79f, 1f, 0f, 0f, 0f, 0.05f, 0.72f)
+
+        // 4 Wooden Ocean Piers (ramps, decks, enclosed rails, benches & glowing lanterns)
+        drawSimpleMesh(islandPierDeckMesh, 0.54f, 0.37f, 0.22f, 1f, 0f, 0f, 0f, 0.02f, 0.84f)
+        drawSimpleMesh(islandPierRailMesh, 0.38f, 0.26f, 0.16f, 1f, 0f, 0f, 0f, 0.02f, 0.88f)
+        val lanternGlow = 0.65f + emissiveBoost * 0.90f
+        drawSimpleMesh(islandPierLampMesh, 1.0f, 0.92f, 0.68f, 1f, 1.0f * lanternGlow, 0.78f * lanternGlow, 0.36f * lanternGlow, 0f, 0.22f)
+
+        // Northeast Coastal Lighthouse Landmark with pulsing warm beacon!
+        drawSimpleMesh(islandLighthouseBodyMesh, 0.95f, 0.94f, 0.91f, 1f, 0f, 0f, 0f, 0.04f, 0.72f)
+        drawSimpleMesh(islandLighthouseAccentMesh, 0.84f, 0.19f, 0.16f, 1f, 0f, 0f, 0f, 0.08f, 0.62f)
+        val beaconPulse = (0.75f + 0.55f * abs(sin(simTime * 1.6f))) * (0.9f + emissiveBoost * 1.1f)
+        drawSimpleMesh(islandLighthouseBeaconMesh, 1.0f, 0.94f, 0.72f, 1f, 1.0f * beaconPulse, 0.84f * beaconPulse, 0.38f * beaconPulse, 0f, 0.12f)
 
         // Palms & coastal broad-leaf trees (swaying sunlit foliage!)
         drawSimpleMesh(islandPalmTrunkMesh, 0.44f, 0.32f, 0.22f, 1f, 0f, 0f, 0f, 0.0f, 0.90f)
@@ -2195,12 +2224,14 @@ class CityGlRenderer(
         GLES30.glUniform1i(uUseTex, 0)
         GLES30.glUniform1i(uWaterMode, 0)
         for (a in npcs.agents) {
-            val pierY = WorldData.pierHeightAt(a.x, a.z)
-            val npcY = pierY ?: if (WorldData.beachDistance(a.x, a.z) > 0f) {
-                WorldData.outerTerrainHeight(a.x, a.z) + 0.02f
-            } else {
-                0.02f
-            }
+            val npcY = WorldData.pierHeightAt(a.x, a.z)
+                ?: WorldData.bridgeHeightAt(a.x, a.z)
+                ?: WorldData.civicStairsHeightAt(a.x, a.z)
+                ?: if (WorldData.beachDistance(a.x, a.z) > 0f) {
+                    WorldData.outerTerrainHeight(a.x, a.z) + 0.02f
+                } else {
+                    0.02f
+                }
             drawHumanCharacter(activeVp, a.x, npcY, a.z, a.yawDeg, a.walkPhase, false, a.shirtColor, a.pantsColor, a.skinColor, a.capColor, false)
         }
         GLES30.glEnableVertexAttribArray(2)
